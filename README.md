@@ -1,0 +1,680 @@
+# Claude / AI 分流：让 Claude 独占澳洲出口，其他流量各走各的
+
+一套在 macOS 上把「校园 VPN 的澳洲出口」拆出来单独喂给 Claude，其余流量按类别分流的完整方案。
+
+写这份文档的唯一目的：**换设备、重装系统、或者几个月后忘了自己怎么配的，能照着重新搭起来。**
+
+---
+
+## 目录
+
+- [1. 最终效果](#1-最终效果)
+- [2. 整体架构](#2-整体架构)
+- [3. 前置条件](#3-前置条件)
+- [4. 新设备复现步骤](#4-新设备复现步骤)
+- [5. 核心原理](#5-核心原理)
+- [6. 排错手册](#6-排错手册)
+- [7. 验收清单](#7-验收清单)
+- [8. 日常维护](#8-日常维护)
+- [9. 已知限制](#9-已知限制)
+- [10. 回滚](#10-回滚)
+
+---
+
+## 1. 最终效果
+
+| 流量类型 | 出口 | 落点 | 实测延迟 |
+| --- | --- | --- | --- |
+| Claude / Anthropic 全系（含桌面客户端） | 学校 GlobalProtect 隧道 | 澳洲 Melbourne，`118.138.187.x`，AS56132 | 4.5–6.5 s |
+| OpenAI / ChatGPT / Perplexity / Grok / Cursor 等 | 机场节点 | 新加坡 `54.169.13.x` | 1–3 s |
+| Google 全家桶 + Gemini | 机场节点 | 新加坡 | 1.8 s |
+| 其他境外网站 | 机场节点 | 新加坡 | 2–3 s |
+| 中国大陆网站 | 物理网卡直连 | 深圳电信 | 60–80 ms |
+
+一句话概括策略：**Claude 独占澳洲稳定 IP，其他全部走新加坡保速度，国内直连。**
+
+分流器是 Clash Verge（mihomo 内核），规则模式。学校 VPN 只当作一条"上游管道"，不做它的全隧道。
+
+---
+
+## 2. 整体架构
+
+```
+                     ┌─────────────────────────────┐
+   应用（浏览器/桌面端） │        Clash Verge          │
+        │            │   mode = rule (规则模式)      │
+        └───────────►│   TUN: utun1024 (gVisor)     │
+                     └──────────────┬──────────────┘
+                                    │ 命中不同规则
+        ┌───────────────────────────┼────────────────────────────┐
+        │                           │                            │
+   DIRECT-EN0                  Monash-AU                   宝可梦(机场)
+  (直连出口,bind en0)        (socks5 127.0.0.1:1080)       (新加坡节点)
+        │                           │                            │
+        │                    ┌──────▼───────┐                    │
+        │                    │ gp_socks.py  │  ← LaunchAgent 常驻 │
+        │                    │  bind(隧道IP) │                    │
+        │                    └──────┬───────┘                    │
+        │                           │                            │
+        ▼                           ▼                            ▼
+    物理网卡 en0            GP 隧道 utun6 (10.44.128.x)      公网机场
+        │                           │
+        ▼                           ▼
+   中国大陆直连             Monash VPN 网关 → 澳洲 Melbourne
+                              AS56132 / 118.138.187.x
+```
+
+关键点有三个，缺一转不起来：
+
+1. **官方客户端必须连着**（GlobalProtect），它才有 `10.44.x` 隧道地址；
+2. **`gp_socks.py` 把隧道导成 socks5**，Clash 才能把它当成一个普通节点；
+3. **Clash 必须处于规则模式**，且直连出口绑定物理网卡（否则被 GP 的默认路由带走）。
+
+---
+
+## 3. 前置条件
+
+| 项 | 要求 |
+| --- | --- |
+| 系统 | macOS 13+（本机为 macOS 26 / Apple Silicon，网络栈为 utun） |
+| 学校账号 | 能通过 Okta + MFA 登录 Monash VPN |
+| 客户端 | Palo Alto GlobalProtect（学校门户分发的版本） |
+| 分流器 | Clash Verge Rev（mihomo 内核），带 TUN 模式与 service 模式 |
+| 机场订阅 | 任意，本文用一个主分组取名 `宝可梦`，实际换成你自己的组名 |
+| Python | 系统自带 `/usr/bin/python3`（3.9+，只用标准库） |
+| 权限 | 安装 LaunchAgent 需本机管理员会话（不需要 root） |
+
+> 本文所有命令以用户目录 `$HOME` 为基准，**不要把脚本放在 `/tmp`**，重启会被清空。
+
+---
+
+## 4. 新设备复现步骤
+
+### 4.1 装 Clash Verge 并导入订阅
+
+1. 安装 Clash Verge Rev，导入机场订阅；
+2. 打开「虚拟网卡模式」（TUN）；
+3. 「代理模式」选 **规则**（不要选全局，全局会让全部分流规则失效）；
+4. 记下你机场的默认分组名（后文用 `宝可梦` 代指，替换成你自己的）。
+
+确认内核起来：
+
+```bash
+lsof -nP -iTCP:9097 -sTCP:LISTEN        # 控制端口应存在
+```
+
+### 4.2 连上 GlobalProtect
+
+**必须手动连一次**，因为 GP 不提供 CLI，密码和 MFA 只能人工输入。
+
+连上后确认：
+
+```bash
+plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist \
+  | grep tunnel-status
+# 期望: "tunnel-status" => "connected" 或 "connected-non-pa"
+
+ifconfig | grep "inet 10.44"
+# 期望: inet 10.44.128.x --> 10.44.128.x
+```
+
+记下这个 `10.44.128.x` 地址，桥脚本会自动探测，不用写死。
+
+### 4.3 部署桥脚本
+
+```bash
+mkdir -p "$HOME/Library/Application Support/GPSocks"
+cp scripts/gp_socks.py "$HOME/Library/Application Support/GPSocks/gp_socks.py"
+chmod +x "$HOME/Library/Application Support/GPSocks/gp_socks.py"
+```
+
+先手动跑一次，确认能出澳洲 IP：
+
+```bash
+python3 "$HOME/Library/Application Support/GPSocks/gp_socks.py" &
+sleep 2
+curl -s --socks5-hostname 127.0.0.1:1080 "http://ip-api.com/json/?fields=query,country,city,isp"
+# 期望: {"query":"118.138.187.x","country":"Australia","city":"Melbourne","isp":"Monash University"}
+```
+
+拿到澳洲 IP 就说明隧道导出成功，`kill %1` 停掉手动进程。
+
+### 4.4 装成 LaunchAgent（开机自启 + 崩溃重启）
+
+```bash
+# 先把 plist 里的用户名路径改成你自己的
+sed "s#/Users/rewarding#$HOME#g" scripts/com.local.gp-socks-bridge.plist \
+  > "$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist"
+
+launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist"
+launchctl list | grep gp-socks
+```
+
+期望看到 `com.local.gp-socks-bridge` 和它的 PID。
+
+> **踩坑备注**：如果 `bootstrap` 报 `Bootstrap failed: 5: Input/output error`，说明调用方进程被限制了（例如从某些沙箱环境里执行）。解决办法是用一个 `.app` 包装器通过 `open` 启动，让它以普通用户进程身份执行 `launchctl`：
+>
+> ```bash
+> # 极简包装器，LSUIElement 不显示 Dock 图标
+> A=/tmp/GPBridgeInstall.app
+> mkdir -p "$A/Contents/MacOS"
+> cat > "$A/Contents/Info.plist" <<'PLIST'
+> <?xml version="1.0" encoding="UTF-8"?>
+> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+> <plist version="1.0"><dict>
+> <key>CFBundleExecutable</key><string>install</string>
+> <key>CFBundleIdentifier</key><string>local.gpbridge.install</string>
+> <key>LSUIElement</key><true/>
+> </dict></plist>
+> PLIST
+> cat > "$A/Contents/MacOS/install" <<SH
+> #!/bin/bash
+> launchctl bootstrap gui/\$(id -u) "\$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist" \
+>   >> /tmp/gpbridge-install.log 2>&1
+> SH
+> chmod +x "$A/Contents/MacOS/install"
+> open "$A"; sleep 5; cat /tmp/gpbridge-install.log
+> ```
+
+### 4.5 写入 Clash Verge 扩展
+
+Clash Verge 的「订阅」页底部有两处扩展位：**全局扩展覆写配置（Merge）** 与 **全局扩展脚本（Script）**。把仓库里两个文件分别粘贴进去，或者直接覆盖磁盘文件：
+
+```bash
+D="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles"
+cp clash/Merge.yaml  "$D/Merge.yaml"
+cp clash/Script.js   "$D/Script.js"
+```
+
+改完必须让 Verge 重新生成一次配置，三种方式任选：
+
+| 方式 | 操作 | 副作用 |
+| --- | --- | --- |
+| 界面 | 订阅页 → 右上「重新激活订阅」 | 最温和，通常不影响 GP |
+| 重启 app | 退出 Clash Verge 再打开 | **会导致 GP 断开**，需重连 |
+| 命令行 | 不支持（Verge 无 CLI） | — |
+
+> **重要**：重启 Clash Verge 会让 TUN 重建、路由变动，GP 有较高概率判定"网络环境变化"而自行断开。**改配置优先用界面按钮**。
+
+### 4.6 校正分组选中项
+
+`Script.js` 会把 `Monash-AU` 插进「🌐 Google 服务」「🤖 AI 服务」两个分组，但**选中项是运行时状态**，需要显式指定。用内核 API：
+
+```bash
+S=/var/run/clash-verge-service/users/501/verge-mihomo.sock   # 或 127.0.0.1:9097
+
+# 兜底组：Monash 组（fallback）应停在 Monash-AU
+curl -s --unix-socket $S -X PUT -H "Content-Type: application/json" \
+  -d '{"name":"Monash-AU"}' http://localhost/proxies/Monash
+
+# Google / AI 两个分类组：按需选 Monash-AU 或机场组
+G=$(python3 -c "import urllib.parse;print(urllib.parse.quote('🤖 AI 服务', safe=''))")
+curl -s --unix-socket $S -X PUT -H "Content-Type: application/json" \
+  -d '{"name":"宝可梦"}' "http://localhost/proxies/$G"
+```
+
+本项目最终选择：**Claude 相关走 Monash-AU（硬绑），其他 AI 走机场（新加坡）**。
+
+### 4.7 跑一遍验收
+
+见 [第 7 节](#7-验收清单)，或者直接执行：
+
+```bash
+bash scripts/verify.sh
+```
+
+---
+
+## 5. 核心原理
+
+### 5.1 为什么不能只用学校 VPN
+
+GlobalProtect 连上后是**全隧道**：它把默认路由抢到 `utun6`。
+
+```
+default   10.44.128.x   UGScg   utun6     ← GP 抢走
+default   192.168.1.1   UGScIg  en0       ← 原网关被降级
+```
+
+结果就是国内网站也绕澳洲，60 ms 变 4 s。学校网关的设计目标是访问校内资源，不是给你做出口。
+
+### 5.2 为什么不能用 openconnect 绕开
+
+试过直接用开源客户端连网关，失败。这个网关是 **on-demand** 模式，只认自家客户端：
+
+```bash
+# 用真凭证和用垃圾凭证，返回完全相同
+curl -k "https://od-student.gp.monash.edu/ssl-vpn/getconfig.esp?..."
+# → 69 字节 {"status":"Error","message":"errors getting SSL/VPN config"}
+```
+
+它不校验身份就先拒绝第三方，所以"拿自己的 cookie 去喂 openconnect"这条路走不通。
+
+### 5.3 桥的核心：绑定源地址
+
+既然官方客户端能连，就不跟它犟。让它连，然后把隧道**导出**。
+
+关键技巧是 `socket.bind((隧道IP, 0))`：
+
+```python
+up = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+up.bind((tun_ip, 0))      # 源地址 = 隧道地址
+up.connect((host, port))  # 内核按源地址选路由 → 走 utun6
+```
+
+macOS 的路由查找会优先匹配本地源地址所属接口，所以即使默认路由还在 `en0`，内核也会把这个包送进 `utun6`。这是整个方案成立的基础。
+
+> 如果目标 IP 落在 GP 下发的路由段内，可以直接 bind；本项目用 Monash 的 `10.44.x` 段，实测稳定。
+
+### 5.4 SOCKS5 实现里的两个坑
+
+**TCP 分包**：握手不能写 `client.recv(2)`，因为 TCP 是流式的，一次 `recv` 可能只返回 1 字节，导致后续请求错位（表现为 SOCKS 返回 `code=7 command not supported`，或 `code=4 host unreachable`）。必须实现 `recv_exact`：
+
+```python
+def recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("peer closed")
+        buf += chunk
+    return buf
+```
+
+**握手协议**：SOCKS5 客户端先发 `VER NMETHODS METHODS...`，服务端必须**读完 nmethods 个字节的方法列表**再回 `05 00`，否则残留字节会被当成下一条请求的开头。
+
+**管道**：不要起两个线程各跑一个双向 `pipe`，它们会互相抢读同一个 socket，导致数据错乱。一个线程、一个双向 `select` 循环就够。
+
+### 5.5 隧道 IP 会变，必须自动跟随
+
+每次重连 GP，隧道地址都会变（见过 `.53` `.54` `.55` `.78`）。桥里做了 5 秒缓存的自动探测：
+
+```python
+def current_ip():
+    if time.time() - TUN_CACHE["ts"] < 5:
+        return TUN_CACHE["ip"]
+    ip = detect_tunnel_ip()   # 从 ifconfig 抓 10.44.x
+    ...
+```
+
+所以**不需要在配置里写死 IP**，也不需要每次重连都改参数。
+
+### 5.6 为什么需要 sniffer（域名嗅探）
+
+TUN 模式下，内核把包交给 Clash 时**只有 IP，没有域名**。而分流规则大量是基于域名的：
+
+```
+DOMAIN-SUFFIX,anthropic.com,Monash-AU
+DOMAIN-SUFFIX,openai.com,宝可梦
+```
+
+没有域名 → 这些规则全部失效 → 全部落到 `MATCH` 兜底 → 所有流量走同一个出口。
+
+解决方法是让内核从 TLS 握手的 **SNI**（以及 HTTP 的 Host 头）里把域名捞回来：
+
+```yaml
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  sniff:
+    TLS: { ports: [443, 8443] }
+    HTTP: { ports: [80, 8080-8880], override-destination: true }
+```
+
+### 5.7 为什么要把 DNS 也绑到 en0
+
+GP 抢了默认路由之后，Clash 的 DNS 查询（`223.5.5.5`）也会从澳洲出去。国内 DNS 服务器看到澳洲来源，返回的可能是海外 CDN 地址，于是：
+
+```
+国内站 → 解析出海外 IP → GEOIP,CN 不命中 → 被当成境外 → 塞进代理
+```
+
+所以要在规则最前面把 DNS 服务器本身钉到物理网卡：
+
+```yaml
+- IP-CIDR,223.5.5.5/32,DIRECT-EN0,no-resolve
+- IP-CIDR,119.29.29.29/32,DIRECT-EN0,no-resolve
+- IP-CIDR,114.114.114.114/32,DIRECT-EN0,no-resolve
+```
+
+### 5.8 为什么直连出口要单独建一个 proxy
+
+Clash 的 `DIRECT` 是内置出口，无法绑定接口。而 GP 抢了默认路由，`DIRECT` 出去的包也会进隧道——国内流量被绕到澳洲。
+
+做法是定义一个带 `interface-name` 的直连出口，然后把所有 `,DIRECT` 规则批量替换成它：
+
+```yaml
+proxies:
+  - name: DIRECT-EN0
+    type: direct
+    interface-name: en0
+```
+
+对应 `Script.js` 里的实现：
+
+```js
+config.rules = config.rules.map((r) =>
+  typeof r === "string" ? r.replace(/(^|,)DIRECT(,|$)/, "$1DIRECT-EN0$2") : r
+);
+```
+
+> 注意：**只绑直连出口，不要用全局 `interface-name`**。全局绑定会把 `127.0.0.1:1080` 的回环连接也带偏，导致 Clash 连不上桥。
+
+### 5.9 为什么用 redir-host 而不是 fake-ip
+
+fake-ip 模式下，域名被映射成 `198.18.x.x` 的假地址，`GEOIP,CN` 判定时拿不到真实 IP，国内流量会被误判成境外。改用 `redir-host` 后 DNS 返回真实地址，GEOIP 才能正常工作：
+
+```yaml
+dns:
+  enhanced-mode: redir-host
+```
+
+代价是 DNS 泄漏风险（真实解析暴露给上游），家用场景可接受。
+
+---
+
+## 6. 排错手册
+
+按"现象 → 原因 → 修复"组织，都是本项目实际踩过的。
+
+### 6.1 国内网站全走代理，速度掉到 2 秒
+
+**现象**：`myip.ipip.net` 显示新加坡 IP。
+
+**原因**（按概率排序）：
+
+1. Clash 处于**全局模式**，644 条规则全部失效；
+2. TUN 通道缺域名 → 域名规则失效 → 落兜底（需要 sniffer）；
+3. `GEOIP,CN` 拿不到真实 IP（fake-ip）；
+4. DNS 从隧道出去问国内 DNS，返回海外 IP。
+
+**修复**：
+
+```bash
+# 1. 切规则模式
+curl -s --unix-socket $S -X PATCH -H "Content-Type: application/json" \
+  -d '{"mode":"rule"}' http://localhost/configs
+# 同时把 Verge 自己的持久化配置改成 rule，否则界面显示仍为全局
+# （config.yaml 第 10 行 mode: rule）
+```
+
+其余三项分别对应 5.6 / 5.9 / 5.7。
+
+### 6.2 国内流量显示澳洲 IP
+
+**现象**：`myip.ipip.net` 显示 `118.138.187.x`，但走的应该是直连。
+
+**原因**：`DIRECT` 没绑接口，被 GP 默认路由带进隧道。
+
+**修复**：见 5.8，定义 `DIRECT-EN0` 并批量替换规则。
+
+### 6.3 测速网站显示真实国内 IP（最阴的一个）
+
+**现象**：`browserleaks.com` 显示 `219.133.101.40`（真实电信 IP），说明该站被当成国内站直连了。
+
+**原因**：用过 `GEOSITE,cn` 规则，而那个域名库把 `browserleaks.com` 也归进了 cn 分类。
+
+```bash
+# 证据：抓连接链路
+curl -s --unix-socket $S http://localhost/connections | grep browserleaks
+# → browserleaks.com -> DIRECT-EN0 [GeoSite,cn]
+```
+
+**修复**：删掉 `GEOSITE,cn`，国内判定只依赖：
+
+```
+DOMAIN-SUFFIX,cn
+DOMAIN-KEYWORD,-cn
+GEOIP,CN
+```
+
+### 6.4 `GEOSITE` / `GEOIP` 一条都不命中
+
+**现象**：规则里写了 `GEOIP,CN,DIRECT`，但连接链路里从来没有这条。
+
+**原因**：`geodata-mode` 未开启，内核没用 `geoip.dat` / `geosite.dat`，而 `Country.mmdb` 可能过期或不兼容。
+
+**修复**：
+
+```yaml
+geodata-mode: true
+geodata-loader: standard
+```
+
+### 6.5 SOCKS 返回 `code 4` 或 `code 7`
+
+**现象**：Clash 判 `Monash-AU` 不可用，健康检查 `{"message":"Timeout"}`。
+
+**原因**：
+
+- `code 4 host unreachable` → 桥内部 `connect()` 失败，通常是源地址绑定失败或隧道已断；
+- `code 7 command not supported` → SOCKS 握手读取错位（`recv(2)` 只拿到 1 字节）。
+
+**修复**：见 5.4 的 `recv_exact` 与握手协议。加日志确认：
+
+```python
+with open("/tmp/gp_socks.err", "a") as f:
+    f.write(f"{type(e).__name__}: {e}\n")
+```
+
+### 6.6 健康检查用 HTTPS 一直超时，组在选择项之间横跳
+
+**现象**：出口在澳洲和新加坡之间反复切换。
+
+**原因**：`fallback` 组的探测地址用了 HTTPS（如 `https://www.gstatic.com/generate_204`），经隧道 TLS 握手常被拖到 4 秒以上，超时即判定失效。
+
+**修复**：换成明文 HTTP 且稳定的探测地址：
+
+```yaml
+url: http://www.msftconnecttest.com/connecttest.txt
+interval: 30
+```
+
+### 6.7 Google 系站点经隧道完全不通
+
+**现象**：`https://www.google.com`、`gstatic`、`accounts.google.com` 经 `1080` 全部超时。
+
+**实测证据**：
+
+```
+TCP 到 Google 443        → 可达
+HTTP 明文 gstatic        → 204 / 0.39s   ✅
+HTTPS google.com         → 超时 15s      ❌
+HTTPS + TLS1.2 + 小曲线  → 超时 20s      ❌
+```
+
+TCP 通、明文通、只有 TLS 挂死 = **Monash 侧对 Google 的 TLS 层阻断**，客户端无法绕过。
+
+**修复**：Google 全家桶与 Gemini 全部留在机场（新加坡），不要放进 Monash 出口。
+
+```js
+const googleAIDomains = [
+  "gemini.google.com", "bard.google.com", "aistudio.google.com",
+  "makersuite.google.com", "generativelanguage.googleapis.com",
+  "notebooklm.google.com",
+];   // 钉回「🌐 Google 服务」组
+```
+
+### 6.8 重启 Clash Verge 后 GP 自动断开
+
+**现象**：每次 `pkill clash-verge` 再打开，GP 就从 `connected` 变 `disconnected`。
+
+**原因**：Clash 重启会重建 TUN 接口、刷新路由表，GP 的网络监测判定"网络环境变化"。
+
+**修复**：改配置优先用界面「重新激活订阅」；实在要重启，准备好重新输入密码 + MFA。
+
+### 6.9 `launchctl bootstrap` 报错 5
+
+见 4.4 的包装器方案。
+
+### 6.10 桥启动报 `Address already in use`
+
+**原因**：会话级的临时进程还占着 1080。
+
+**修复**：
+
+```bash
+pkill -f "/tmp/gp_socks.py"      # 只杀临时路径的那个
+# LaunchAgent 会在 5 秒内自动接管
+```
+
+---
+
+## 7. 验收清单
+
+```bash
+# 1) 隧道
+plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist | grep tunnel-status
+ifconfig | grep "inet 10.44"
+
+# 2) 桥
+lsof -nP -iTCP:1080 -sTCP:LISTEN
+curl -s --socks5-hostname 127.0.0.1:1080 "http://ip-api.com/json/?fields=query,country,city,isp,as"
+# 期望: Australia / Melbourne / Monash University / AS56132
+
+# 3) 内核
+curl -s --unix-socket $S http://localhost/configs | python3 -m json.tool | grep -E '"mode"|"interface-name"'
+
+# 4) 分组
+curl -s --unix-socket $S http://localhost/proxies \
+  | python3 -c "import json,sys;d=json.load(sys.stdin)['proxies'];print({k:d[k]['now'] for k in ('Monash','🌐 Google 服务','🤖 AI 服务') if k in d})"
+
+# 5) 三类流量（务必显式指定 Clash 端口，避免被其它代理环境变量劫持）
+curl -s -o /dev/null -w "claude  %{http_code} %{time_total}s\n" -x http://127.0.0.1:7897 https://api.anthropic.com
+curl -s -o /dev/null -w "openai  %{http_code} %{time_total}s\n" -x http://127.0.0.1:7897 https://chatgpt.com
+curl -s -o /dev/null -w "github  %{http_code} %{time_total}s\n" -x http://127.0.0.1:7897 https://github.com
+curl -s -o /dev/null -w "baidu   %{http_code} %{time_total}s\n" -x http://127.0.0.1:7897 https://www.baidu.com
+
+# 6) 链路归属
+curl -s --unix-socket $S http://localhost/connections \
+  | python3 -c "import json,sys;[print(c['metadata'].get('host'),'->',' <- '.join(c.get('chains') or [])) for c in json.load(sys.stdin)['connections'][:20]]"
+```
+
+**判定标准**
+
+| 项 | 通过条件 |
+| --- | --- |
+| 隧道 | `connected-non-pa`，`10.44.128.x` 存在 |
+| 桥 | 1080 被 `Python` 占用，出口 `AU / Melbourne / AS56132` |
+| 模式 | `"mode": "rule"`，且无全局 `interface-name` |
+| Claude | 链路 `Monash-AU`，延迟 4.5–6.5s（404/403 是正常响应） |
+| 其他 AI | 链路 `… <- 宝可梦`，延迟 1–3s |
+| 国内 | 60–80ms，来源为国内运营商 IP |
+
+> **验证陷阱**：如果终端里存在 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量指向别的代理（例如 IDE 自带代理），`curl` 会被它劫持，得到完全错误的结论。**所有验证都显式加 `-x http://127.0.0.1:7897`**。
+
+---
+
+## 8. 日常维护
+
+### 8.1 每天唯一要手动的事
+
+**用 Claude 之前，看一眼菜单栏 GlobalProtect 是否连着。**
+
+原理：Claude 相关规则硬绑 `Monash-AU`（不做回落），GP 断开 → 桥没有可用隧道 → Claude 直接报错。这是**刻意的**：避免 Claude 在不同国家 IP 之间跳变触发风控。
+
+其他 AI 不受影响，它们走新加坡，一直可用。
+
+### 8.2 GP 断开时的行为
+
+| 组件 | 表现 |
+| --- | --- |
+| Claude | 立刻失败（快速 reject，不会挂 30 秒） |
+| 其他 AI | 正常，走新加坡 |
+| 普通境外 | 正常，走新加坡 |
+| 国内 | 正常，直连 |
+
+### 8.3 日志位置
+
+| 文件 | 内容 |
+| --- | --- |
+| `/tmp/gp-socks-bridge.log` | 桥启动横幅 |
+| `/tmp/gp-socks-bridge.err` | 桥运行错误（launchd 捕获） |
+| `/tmp/gp_socks.err` | 桥内部异常（脚本自己写） |
+| Clash 日志 | 订阅页 → 日志，或 `logs/latest.log` |
+
+### 8.4 换机场订阅之后
+
+机场节点名变了的话，需要改两处：
+
+1. `Script.js` 里的 `defaultGroup` 是运行时从 `MATCH` 规则读取的，通常不用改；
+2. 若你的机场分类组名不是「🌐 Google 服务」「🤖 AI 服务」，改 `monashFirstGroups` 数组。
+
+### 8.5 新增要走澳洲的域名
+
+改 `Script.js` 的 `claudeDomains`（若属于 Claude 系）或单独加规则，然后「重新激活订阅」。
+
+### 8.6 新增要走新加坡的 AI 域名
+
+加进 `otherAIDomains`（路由到 `defaultGroup`）。
+
+---
+
+## 9. 已知限制
+
+### 9.1 Google TLS 阻断
+
+Monash 网络对 Google 系域名的 TLS 握手直接丢包。**任何**把 Google 流量送进隧道的配置都不可用。Google / Gemini 必须留在机场。
+
+### 9.2 出口 IP 不固定
+
+Monash 是 NAT 池，实测见过 `118.138.187.253 / .254 / .255`。同一 `/24`、同一 ASN，对风控通常无感，但**它不是"固定 IP"**。
+
+### 9.3 共享出口的连坐风险
+
+整个学校的学生都可能从同一批 IP 出去。若有人在该 IP 上违规，风控记在 IP 上，你可能被牵连。这一点无法从客户端侧解决。
+
+### 9.4 延迟偏高
+
+隧道 RTT 约 158ms（深圳 → 墨尔本），加上 TLS 握手被拖长，Claude 首字节 4.5–6.5 秒。功能正常，体感偏慢。
+
+> 已排除 MTU 因素：`connect` 0.0003s（本地代理）、TCP 握手 158ms 正常、仅 TLS 阶段 ~4s，符合两次重传特征，但缩小握手体积（`--tls-max 1.2 --curves prime256v1`）仍超时，故判定为对端策略而非本机 MTU。
+
+### 9.5 依赖 GP 官方客户端
+
+官方客户端不提供 CLI，也不支持静默登录（`CanSavePassword = no`）。**每次开机/重连都需要手动输密码 + MFA**。这部分无法自动化。
+
+### 9.6 桥的持久性依赖 LaunchAgent
+
+若 `launchctl` 装不上（沙箱/安全软件拦截），桥只能以会话级进程运行，重启即失效，Claude 随之不可用。
+
+---
+
+## 10. 回滚
+
+```bash
+# 1) 停桥
+launchctl bootout gui/$(id -u)/com.local.gp-socks-bridge 2>/dev/null
+rm -f "$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist"
+pkill -f gp_socks.py
+
+# 2) 还原 Clash 扩展
+D="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles"
+# Merge.yaml / Script.js 恢复为默认内容：
+#   function main(config, profileName) { return config; }
+#   以及空的 Merge 模板
+
+# 3) 重新激活订阅，并把代理模式按需切回
+
+# 4) 删除脚本目录
+rm -rf "$HOME/Library/Application Support/GPSocks"
+```
+
+回滚后 `MATCH` 回到机场默认组，Claude 走新加坡，一切恢复原状（此时不再需要 GP）。
+
+---
+
+## 附：文件清单
+
+| 路径 | 作用 |
+| --- | --- |
+| `clash/Script.js` | Clash Verge 全局扩展脚本：注入 `Monash-AU` 节点、`DIRECT-EN0` 出口、AI 分类规则 |
+| `clash/Merge.yaml` | 覆写：`redir-host`、`geodata-mode`、`sniffer` |
+| `scripts/gp_socks.py` | 隧道导出为 SOCKS5（自动跟随隧道 IP） |
+| `scripts/com.local.gp-socks-bridge.plist` | LaunchAgent：开机自启 + 崩溃重启 |
+| `scripts/verify.sh` | 一键验收 |
+
+---
+
+_文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalProtect 6.3.x 实测整理。配置文件名中的分组名（`宝可梦`、`🌐 Google 服务`、`🤖 AI 服务`）需按自己的机场订阅替换。_

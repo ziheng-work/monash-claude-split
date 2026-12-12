@@ -1,0 +1,36 @@
+# Profile Enhancement Merge Template for Clash Verge
+
+profile:
+  store-selected: true
+
+# 学校网关 dc.nhedu.net 直连（不走代理节点）
+prepend-rules:
+  - DOMAIN-SUFFIX,nhedu.net,DIRECT
+  - DOMAIN-SUFFIX,nhedu.com,DIRECT
+  - IP-CIDR,121.9.250.18/32,DIRECT,no-resolve
+
+# fake-ip 会让 GEOIP,CN 拿不到真实 IP，导致国内流量被误判为境外。
+# 改用 redir-host：DNS 返回真实 IP，GEOIP,CN 才能正常命中。
+dns:
+  enhanced-mode: redir-host
+
+# 让内核使用 geoip.dat / geosite.dat（而不是疑似损坏的 Country.mmdb），
+# 否则 GEOIP,CN 与 GEOSITE,cn 都不会命中
+geodata-mode: true
+geodata-loader: standard
+
+# TUN 通道拿不到域名，只有 IP，导致 DOMAIN/GEOSITE 规则失效。
+# 开启域名嗅探：从 TLS SNI / HTTP Host 恢复域名，让规则恢复正常判定。
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
