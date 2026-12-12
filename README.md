@@ -143,7 +143,7 @@ curl -s --socks5-hostname 127.0.0.1:1080 "http://ip-api.com/json/?fields=query,c
 
 ```bash
 # 先把 plist 里的用户名路径改成你自己的
-sed "s#/Users/rewarding#$HOME#g" scripts/com.local.gp-socks-bridge.plist \
+sed "s#/Users/YOUR_USERNAME#$HOME#g" scripts/com.local.gp-socks-bridge.plist \
   > "$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist"
 
 launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.local.gp-socks-bridge.plist"
