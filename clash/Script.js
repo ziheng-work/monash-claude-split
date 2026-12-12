@@ -1,3 +1,19 @@
+// ─────────────────────────────────────────────────────────────
+// Clash Verge 全局扩展脚本
+//
+// 策略（2026-12-12 定稿）：
+//   Claude / Anthropic 全系  → Monash-AU（学校 VPN 澳洲出口，IP 稳定、不回退）
+//   其他 AI / Google / 境外站 → 机场节点（新加坡，保速度）
+//   中国大陆                  → DIRECT-EN0（物理网卡直连）
+//   Monash 门户 / Okta        → DIRECT-EN0（公网可达，走隧道反而超时）
+//
+// 三个必须同时成立的前提：
+//   1. 官方 GlobalProtect 连着，才有 10.44.x 隧道地址
+//   2. gp_socks.py 把隧道导出为 socks5 127.0.0.1:1080
+//   3. 本脚本的 DIRECT-EN0 出口 + Merge 里的 sniffer / redir-host 生效
+//
+// 改动前务必读：README 6.11（门户超时的排查）与 5.8（为什么不能全局绑 interface-name）
+// ─────────────────────────────────────────────────────────────
 // 原默认模板备份: function main(config, profileName) { return config; }
 function main(config, profileName) {
   config.proxies = (config.proxies || []).filter((p) => p.name !== "Monash-AU");
@@ -137,9 +153,13 @@ function main(config, profileName) {
     //    交给 profile 自带的 🤖 AI 服务 / 🌐 Google 服务 组，统一走新加坡保速度。
     ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},${defaultGroup}`),
 
-    // 6. Monash 校内域名：直连（my.monash / 门户 / Okta 登录页都是公网可访问的，
-    //    经隧道反而会被网关的 TLS 处理搞挂，实测直连 302 正常、隧道 20s 超时）
-    //    校内网段仍走 Monash 组（断隧自动回退默认组）
+    // 6. Monash 校内域名 → 直连物理网卡（实测 2026-12-12）
+    //    · my.monash.apps.monash.edu：直连 302 / 1.8–3.7s；经隧道 000 / 20s 超时
+    //    · 分层定位：TCP 通(159ms) → 明文 HTTP 通(301 / 0.5s) → 仅 TLS 握手收不到响应
+    //    · 与 MTU 无关：隧道 1350→1280→1200 三轮全试，延迟毫无变化
+    //      （DF 包实测真实路径 MTU ≈ 1228，说明不是包大小问题）
+    //    · 这些门户/Okta 登录页本身就是公网可访问的，不需要 VPN，走隧道反而更差
+    //    注意：只在校园网内可达的资源会因此连不上，遇到了单独钉回 Monash 组
     ...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},DIRECT`),
     "IP-CIDR,130.194.0.0/16,Monash,no-resolve",
   ];
