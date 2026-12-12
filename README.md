@@ -519,6 +519,75 @@ pkill -f "/tmp/gp_socks.py"      # 只杀临时路径的那个
 # LaunchAgent 会在 5 秒内自动接管
 ```
 
+### 6.11 有 VPN 反而打不开学校门户
+
+**现象**：`https://my.monash.apps.monash.edu/` 一直转圈，20 秒后超时。浏览器没报证书错、没报 DNS 错，就是纯卡住。
+
+**误导性**：直觉会以为是"VPN 没连"或"学校站点故障"，但 `tunnel-status` 明明是 `connected`，同一时间其他网站都正常。
+
+**原因**：这条规则把学生门户也送进了隧道——
+
+```yaml
+- DOMAIN-SUFFIX,monash.edu,Monash     # 通杀，把门户一起带进隧道
+```
+
+而这个门户**本来就是公网可访问的**（学生在家里不连 VPN 也能登），经隧道反而被网关的 TLS 处理掐死。
+
+**验证方法**（关键是把"经隧道"和"直连"分开展开）：
+
+```bash
+# 1) 直连物理网卡
+curl -s -o /dev/null --noproxy '*' --interface en0 \
+  -w "HTTP %{http_code} %{time_total}s\n" https://my.monash.apps.monash.edu/
+# → HTTP 302 1.8~3.7s   ✅ 说明站点本身正常、也不需要 VPN
+
+# 2) 经隧道
+curl -s -o /dev/null --max-time 12 --socks5-hostname 127.0.0.1:1080 \
+  -w "HTTP %{http_code} %{time_total}s\n" https://my.monash.apps.monash.edu/
+# → HTTP 000 12.00s      ❌ 卡在 TLS 阶段
+
+# 3) 分层确认卡在哪
+python3 - <<'PY'
+import socket, ssl, subprocess, re
+out = subprocess.run(["ifconfig"], capture_output=True, text=True).stdout
+src = re.search(r"inet (10\.44\.\d+\.\d+)", out).group(1)
+s = socket.socket(); s.settimeout(10); s.bind((src, 0))
+s.connect(("159.60.134.4", 443)); print("TCP 通")
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+ctx.wrap_socket(s, server_hostname="my.monash.apps.monash.edu")   # 卡在这里
+PY
+# → TCP 通、TLS 握手永远等不到响应
+```
+
+**排除项**：不要急着怀疑 MTU。实测把隧道 MTU 从 1350 → 1280 → 1200（DF 包测得真实路径 MTU 约 1228）后，该站点依然超时，Google 依然超时。**不是包大小问题**，是这个网关对特定 TLS 连接的处理。空折腾了两轮。
+
+**修复**：把学校域名改成直连。
+
+```js
+// Script.js
+...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},DIRECT`),
+```
+
+替换后 `DIRECT` 会被统一改写成 `DIRECT-EN0`（见 5.8），最终链路：
+
+```
+my.monash.apps.monash.edu -> DIRECT-EN0 [DomainSuffix]   HTTP 302
+```
+
+**副作用**：`monash.edu` 整段直连后，**只在校园网内可达的资源**会连不上（某些实验室系统、内网数据库）。遇到时单独钉回隧道：
+
+```js
+`DOMAIN-SUFFIX,lab.internal.monash.edu,Monash`,
+```
+
+### 6.12 MTU 改动会被 GP 复位
+
+**现象**：`ifconfig utun6 mtu 1200` 生效了，但 GP 重连后又变回 1350。
+
+**原因**：MTU 是 GP 客户端建立隧道时下发的，每次重连都会重设。
+
+**结论**：如果你确实需要持久改 MTU，得挂一个监听隧道事件的守护脚本，在隧道起来后重新 apply（`sudo` 权限，且每次授权）。**但注意 6.11 已经证明本项目的故障与 MTU 无关**，不需要改。
+
 ---
 
 ## 7. 验收清单
@@ -629,7 +698,7 @@ Monash 是 NAT 池，实测见过 `118.138.187.253 / .254 / .255`。同一 `/24`
 
 隧道 RTT 约 158ms（深圳 → 墨尔本），加上 TLS 握手被拖长，Claude 首字节 4.5–6.5 秒。功能正常，体感偏慢。
 
-> 已排除 MTU 因素：`connect` 0.0003s（本地代理）、TCP 握手 158ms 正常、仅 TLS 阶段 ~4s，符合两次重传特征，但缩小握手体积（`--tls-max 1.2 --curves prime256v1`）仍超时，故判定为对端策略而非本机 MTU。
+> 已排除 MTU 因素：`connect` 0.0003s（本地代理）、TCP 握手 152–160ms 正常、仅 TLS 阶段 ~4s。且实测把隧道 MTU 从 1350 依次降到 1280、1200（DF 包测得真实路径 MTU 约 1228）后**延迟毫无变化**，故确认与包大小无关，属对端网关的 TLS 处理策略。详见 6.11。
 
 ### 9.5 依赖 GP 官方客户端
 
@@ -678,3 +747,20 @@ rm -rf "$HOME/Library/Application Support/GPSocks"
 ---
 
 _文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalProtect 6.3.x 实测整理。配置文件名中的分组名（`宝可梦`、`🌐 Google 服务`、`🤖 AI 服务`）需按自己的机场订阅替换。_
+
+---
+
+## 附：变更记录
+
+记录每次策略调整的原因，方便日后回溯"为什么当初这么配"。
+
+| 时间 | 改动 | 原因 |
+| --- | --- | --- |
+| 15:00 | 兜底 `MATCH` 从机场组改为 `Monash` 组 | 让所有境外先走澳洲 |
+| 15:29 | 回退：Claude 系硬绑 `Monash-AU`，其余 AI 回机场 | 全走澳洲导致 ChatGPT 等从 2.9s 掉到 5.3s，且澳洲 IP 对非 Anthropic 服务无收益 |
+| 15:31 | 补齐 `character.ai` / `you.com` / `udio.com` | 漏网域名落到「AI 服务」组，跟着组选中的节点走，行为不可控 |
+| 15:35 | 三轮验收固定为：Claude→AU、其他 AI→SG、境外→SG、国内直连 | 形成稳定基线 |
+| 16:08 | `monash.edu` 从 `Monash` 组改为 `DIRECT-EN0` | 学生门户公网可访问，经隧道反而 20s 超时（见 6.11） |
+| 16:10 | 放弃调 MTU | 1350→1280→1200 均无效，证明与 MTU 无关，已还原 |
+
+> 每次改完都跑同一套验收，四个数字（Claude / 其他 AI / 境外 / 国内）稳定在 `4.5s / 1–3s / 2.5s / 60ms` 才算通过。

@@ -137,8 +137,10 @@ function main(config, profileName) {
     //    交给 profile 自带的 🤖 AI 服务 / 🌐 Google 服务 组，统一走新加坡保速度。
     ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},${defaultGroup}`),
 
-    // 6. Monash 校内域名与网段：走 Monash 组（断隧自动回退默认组）
-    ...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},Monash`),
+    // 6. Monash 校内域名：直连（my.monash / 门户 / Okta 登录页都是公网可访问的，
+    //    经隧道反而会被网关的 TLS 处理搞挂，实测直连 302 正常、隧道 20s 超时）
+    //    校内网段仍走 Monash 组（断隧自动回退默认组）
+    ...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},DIRECT`),
     "IP-CIDR,130.194.0.0/16,Monash,no-resolve",
   ];
 
