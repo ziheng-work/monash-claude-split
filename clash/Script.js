@@ -153,14 +153,14 @@ function main(config, profileName) {
     //    交给 profile 自带的 🤖 AI 服务 / 🌐 Google 服务 组，统一走新加坡保速度。
     ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},${defaultGroup}`),
 
-    // 6. Monash 校内域名 → 直连物理网卡（实测 2026-12-12）
-    //    · my.monash.apps.monash.edu：直连 302 / 1.8–3.7s；经隧道 000 / 20s 超时
-    //    · 分层定位：TCP 通(159ms) → 明文 HTTP 通(301 / 0.5s) → 仅 TLS 握手收不到响应
-    //    · 与 MTU 无关：隧道 1350→1280→1200 三轮全试，延迟毫无变化
-    //      （DF 包实测真实路径 MTU ≈ 1228，说明不是包大小问题）
-    //    · 这些门户/Okta 登录页本身就是公网可访问的，不需要 VPN，走隧道反而更差
-    //    注意：只在校园网内可达的资源会因此连不上，遇到了单独钉回 Monash 组
-    ...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},DIRECT`),
+    // 6. Monash 校内域名 → 机场组（新加坡，实测比直连快）
+    //    2026-12-12 实测（同一时刻对比）：
+    //      · 新加坡02 Vless：apps 302 / 1.50s，my.monash 302 / 1.61s   ← 最快
+    //      · 新加坡02 直连 ：302 / 1.75s / 1.16s
+    //      · 物理网卡直连  ：302 / 4.47s / 2.36s
+    //      · 走 GP 隧道    ：000 / 20s 超时（网关 TLS 处理问题，见 README 6.11）
+    //    注意：机场的"专线/IPLC"节点反而更慢（3.7–14.9s），要用 Vless 或"直连"档
+    ...monashDomains.map((d) => `DOMAIN-SUFFIX,${d},${defaultGroup}`),
     "IP-CIDR,130.194.0.0/16,Monash,no-resolve",
   ];
 
