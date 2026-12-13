@@ -8,7 +8,7 @@ IP=$(/sbin/ifconfig 2>/dev/null | /usr/bin/awk '
   /inet 10\./ && ifc != "" { ip=$2; if (ip !~ /^10\.44\./) { print ip; exit } }')
 if [ -z "$IP" ]; then
   echo "  ✗ 没有第二隧道地址（openconnect 还没连上，或已断开）"
-  echo "    → 需要先跑：sudo openconnect --protocol=gp --script=/tmp/vpnc-min.sh --no-dtls vpn.monashuniversity.cn"
+  echo "    → 需要先跑：sudo openconnect --protocol=gp --script=/Users/rewarding/Library/Application Support/GPSocks/vpnc-min.sh --no-dtls vpn.monashuniversity.cn"
 else
   echo "  ✓ 第二隧道地址: $IP"
 fi

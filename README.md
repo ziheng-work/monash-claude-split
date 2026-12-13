@@ -942,7 +942,7 @@ openconnect        ──→ vpn.monashuniversity.cn（香港）──→ utunN 
 
 | 组件 | 状态 | 说明 |
 | --- | --- | --- |
-| `scripts/vpnc-min.sh` | 已就绪 | 精简 vpnc-script：只配接口地址，**不加任何路由**，避免抢默认路由踢掉 GP |
+| `scripts/vpnc-min.sh`（安装到 GPSocks 目录） | 已就绪 | 精简 vpnc-script：只配接口地址，**不加任何路由**，避免抢默认路由踢掉 GP |
 | `scripts/monash-hk-bridge.sh` | 已安装并运行 | 守护脚本：自动寻找「非 10.44 的 10.x 隧道地址」，找到即绑它起 SOCKS5:1081 |
 | LaunchAgent `com.local.monash-hk-bridge` | 已注册 | `KeepAlive` 常驻，隧道没起来时静默等待（不出日志） |
 | Script.js `Monash-HK` 节点 | 已写入 | `socks5 127.0.0.1:1081`，**需重启 Clash 才加载** |
@@ -955,7 +955,7 @@ openconnect        ──→ vpn.monashuniversity.cn（香港）──→ utunN 
 
 ```bash
 sudo /opt/homebrew/bin/openconnect --protocol=gp \
-  --script=/tmp/vpnc-min.sh --no-dtls \
+  --script="$HOME/Library/Application Support/GPSocks/vpnc-min.sh" --no-dtls \
   vpn.monashuniversity.cn
 ```
 
