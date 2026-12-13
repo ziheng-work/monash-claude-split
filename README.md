@@ -1263,6 +1263,34 @@ bash scripts/uninstall-gpconnect.sh
 
 **⚠️ 更正早先的判断**：门户 `prelogin` 响应里写着 `Enter login credentials`，我据此推断"只要用户名密码"。那是误导——真正的认证是 SAML，`prelogin` 只是第一步探测。
 
+### 11.4.2 第三轮实测：客户端版本逐个试（2026-12-13 23:00）
+
+| 版本 | 结果 |
+| --- | --- |
+| 3.7.1 GUI | `gpgui` 段错误 ×7（点击「Set Up Background Service」时崩，libswiftCore 空指针） |
+| 3.7.1 CLI | `gpauth` panic（Rust abort） |
+| 3.5.0 CLI | **SAML 认证成功**（`username_present=true`），卡在网关交互选择 → 后台模式无 TTY 报 IO 错误 |
+| 3.4.0 CLI | 认证成功，网关返回 `status=512`，需网关级单独认证；随后 gpauth 段错误 |
+
+**额外发现**：
+
+- 路径含空格（`Application Support`）会导致参数传递异常，改用 `/tmp/vpnc.sh` 后可推进到网关阶段；
+- 崩溃后 `gpauth` 进程残留并占着认证锁，之后所有尝试都报
+  `Another external-browser authentication is already in progress`，须 `pkill -f gpauth` 才能继续；
+- 中国校区门户的网关列表实际是 **Shanghai (vpn2) / Beijing (vpn3)**，配置里没有香港网关。
+
+### 11.4.3 官方客户端连中国门户：卡在 SAML 回调
+
+用官方 GlobalProtect 连 `vpn.monashuniversity.cn`，认证能发起（日志有
+`Portal's saml auth method POST`、`saml request timeout is 600`），浏览器完成登录后
+GP 一直停在「正在连接…」，`tunnel-status` 保持 `disconnected`，日志停在
+`IPC: Send size ( 9559 bytes) type = saml-pre-login`——即**浏览器回调没有回到客户端**。
+
+同一台机器连澳洲门户是正常的，所以不是网络或账号问题，而是这个门户的 SAML
+回调链路（`gpcallback://` / 本地端口）在本机没有被接住。
+
+**结论：截至 2026-12-13，双 Monash 线路仍未打通，机场不能退。**
+
 ### 11.5 已知限制
 
 - **AI 不能用香港**：OpenAI / Anthropic 均不向香港提供服务，所以 AI 必须留在澳洲线路；第二条线路只服务非 AI 境外流量。
@@ -1321,6 +1349,7 @@ _文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalPro
 | 20:55 | 桥加 TCP_NODELAY / 256KB 缓冲 / IPv6 快速拒绝 | Claude 中位 2.45s → 1.47s |
 | 21:00 | 更正带宽结论：不是 2Mbps 封顶，是单流 1.1Mbps、聚合 14Mbps | 早期只测了单流，误判为线路总容量 |
 | 22:25 | 测 TUN stack: system → 延迟 +50%，已回滚 gvisor | 吞吐只 +7%，本场景延迟优先 |
+| 23:00 | 逐个试 GP Connect 3.7.1/3.5.0/3.4.0 | 3.5.0 能过 Okta，但网关为上海/北京，无香港；官方客户端卡在 SAML 回调 |
 
 > 每次改完都跑同一套验收，四个数字（Claude / 其他 AI / 境外 / 国内）稳定在 `4.5s / 1–3s / 2.5s / 60ms` 才算通过。
 

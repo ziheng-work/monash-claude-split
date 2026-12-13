@@ -32,7 +32,6 @@ echo
 echo "门户: $PORTAL"
 echo "脚本: vpnc-min.sh（不加路由，不影响现有澳洲隧道）"
 echo
-read -n 1 -s -r -p "按任意键继续..."
 echo
 
 exec sudo "$GPC" connect "$PORTAL" \
