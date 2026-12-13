@@ -25,6 +25,17 @@ function main(config, profileName) {
     udp: false,
   });
 
+  // ── 机场节点强制从物理网卡 en0 出去（2026-12-13 修）──
+  // GP 连上后会抢走默认路由（default → utun6）。Clash 内核向上游机场节点建连时
+  // 会跟随系统路由，于是机场流量变成「本机 → 澳洲隧道 → 香港节点」，直接残废
+  // （实测 GitHub 5.0s 超时、Gemini 11s、部分请求 000）。
+  // 给除 Monash-AU / DIRECT-EN0 以外的所有节点绑定 interface-name: en0 即可。
+  // 注意：不能全局绑 interface-name，否则 127.0.0.1:1080 回环会被带偏（见 README 5.8）。
+  config.proxies = config.proxies.map((p) => {
+    if (p.name === "Monash-AU" || p.name === "DIRECT-EN0") return p;
+    return { ...p, "interface-name": "en0" };
+  });
+
   const rules = config.rules || [];
   const matchRule = rules.find(
     (r) => typeof r === "string" && r.startsWith("MATCH,")

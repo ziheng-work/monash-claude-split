@@ -704,6 +704,66 @@ grep "^mode:" "$HOME/Library/Application Support/io.github.clash-verge-rev.clash
 
 **别只看节点名**：`香港03 直连` 的 GitHub 跑了 15 秒，比任何"专线"都差。**节点名里的"直连/专线/IPLC"不能预测速度，必须实测。**
 
+### 6.16 ⚠️ GP 连上后，机场节点全部残废
+
+**现象**：GP 连着的时候——
+
+```
+GitHub     000 / 5.0s      （平时 0.5s）
+Gemini     000 / 5.0s
+Claude     404 / 10s
+ChatGPT    200 / 13s
+```
+
+GP 一断，GitHub 立刻回到 0.5s。
+
+**原因**：这是本项目最隐蔽的耦合。GP 连上后抢走默认路由：
+
+```
+default  10.44.128.x  utun6    ← GP
+default  192.168.1.1  en0      ← 被降级
+```
+
+Clash 内核向上游机场节点（香港/新加坡服务器）建连时，**跟随系统默认路由**，于是路径变成：
+
+```
+本机 → GP 隧道 → 澳洲出口 → 香港节点 → 目标站点
+```
+
+绕半个地球，RTT 翻倍，5 秒超时、连接重置全来了。
+
+**同理**：DNS 查询、健康检查、订阅更新也全部走隧道，问题表现五花八门。
+
+**修复**：给机场节点绑定物理网卡。在 Script.js 里对除两个特殊出口外的所有节点注入 `interface-name`：
+
+```js
+config.proxies = config.proxies.map((p) => {
+  if (p.name === "Monash-AU" || p.name === "DIRECT-EN0") return p;
+  return { ...p, "interface-name": "en0" };
+});
+```
+
+**为什么不能全局绑 `interface-name`**：全局绑定会让 `Monash-AU`（`socks5 127.0.0.1:1080`）也走 en0，回环连接直接断。必须**逐个节点**绑，且明确排除 `Monash-AU` 和 `DIRECT-EN0`。
+
+**验证**：
+
+```bash
+# 机场出口必须还是香港，不能变成澳洲
+curl -s -x http://127.0.0.1:7897 https://www.cloudflare.com/cdn-cgi/trace | grep '^loc='
+# loc=HK 才对；loc=AU 说明机场流量被隧道带走了
+```
+
+修复前后对比（GP 连着）：
+
+| 目标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| GitHub | 000 / 5.0s | 200 / 0.52–0.84s |
+| Gemini | 000 / 5.0s | 200 / 0.58–1.00s |
+| Monash 门户 | 000 | 302 / 0.94s |
+| 机场出口 | AU 或超时 | HK `82.152.164.175` |
+
+**结论**：任何「机场节点 + 全隧道 VPN」并存的方案，都必须处理这件事。否则 VPN 一连，分流就名存实亡。
+
 ### 6.15 GlobalProtect 无法同时开两条隧道
 
 **问题**：能不能一条隧道走澳洲、一条走香港？
@@ -896,6 +956,8 @@ _文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalPro
 | 19:00 | 修正 6.13：全局模式会污染所有测速数据 | 曾在全局模式下误判"香港节点落地新加坡"，实际是请求没走选定节点 |
 | 19:03 | VPN 客户端自身流量（gp.monash.edu / okta.com / PanGPS）从机场组改为直连 | 让学校看到"中国 IP 登录"，避免"从香港登录"的不一致信号与额外 RTT |
 | 19:05 | 分组选中项写入 profiles.yaml 的 selected | 只改 config 不够，Verge 重启会用 selected 覆盖，导致香港节点被换回新加坡 |
+| 19:10 | 机场节点注入 `interface-name: en0` | GP 抢走默认路由后，机场节点建连被带进澳洲隧道，GitHub/Gemini 全 5s 超时（见 6.16） |
+| 19:12 | 清空 Verge 的 `startup_script` | 原来指向 shell 脚本，Verge 只接受 .js，每次启动都报 unsupported script extension |
 
 > 每次改完都跑同一套验收，四个数字（Claude / 其他 AI / 境外 / 国内）稳定在 `4.5s / 1–3s / 2.5s / 60ms` 才算通过。
 
