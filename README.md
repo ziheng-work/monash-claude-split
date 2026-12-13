@@ -907,6 +907,15 @@ Monash 是 NAT 池，实测见过 `118.138.187.253 / .254 / .255`。同一 `/24`
 - 这条线路的价值在「IP 稳定性 / 账号安全」，不在速度。选择它就等于接受 0.07 MB/s。
 - 想快只能用机场（1.75 MB/s），但那样 IP 就不是学校澳洲了——**这是取舍，不是 bug**。
 
+**补充：并发也一样慢**（2026-12-13 20:00 实测）
+
+```
+单连接         1MB / 15.8s → 66 KB/s
+4 条并发       4MB / 19.1s → 聚合 210 KB/s（每条仍 ~70 KB/s）
+```
+
+说明隧道总带宽约 **2 Mbps 封顶**，不是「按单连接限速」。所以 Claude 同时开多条连接也不会变快——9 秒首屏是这条线路的物理事实。
+
 ### 9.5 依赖 GP 官方客户端
 
 官方客户端不提供 CLI，也不支持静默登录（`CanSavePassword = no`）。**每次开机/重连都需要手动输密码 + MFA**。这部分无法自动化。
@@ -1013,6 +1022,7 @@ pkill -f "Clash Verge.app/Contents/MacOS/clash-verge"; sleep 4; open -a "Clash V
 | `scripts/gp_socks.py` | 隧道导出为 SOCKS5（自动跟随隧道 IP） |
 | `scripts/com.local.gp-socks-bridge.plist` | LaunchAgent：开机自启 + 崩溃重启 |
 | `scripts/verify.sh` | 一键验收（环境/规则/链路三层，支持 `--rounds N`） |
+| `USER-GUIDE.md` | 日常操作手册（给未来的自己看） |
 | `scripts/monash-hk-bridge.sh` | 第二隧道（香港）桥守护脚本 |
 | `scripts/monash-hk-check.sh` | 第二线路五项检查 |
 | `scripts/vpnc-min.sh` | 精简 vpnc-script（不加路由） |
