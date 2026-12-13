@@ -56,6 +56,25 @@ function main(config, profileName) {
     return { ...g, proxies: ["Monash-AU", ...rest] };
   });
 
+  // ── 让机场组默认首选香港节点 ──
+  // 每次 Verge 重启都会用机场订阅的默认首选（通常是第一个节点）覆盖运行时选择，
+  // 所以这里把香港节点提到最前，保证「默认出口 = 香港」不依赖手动点选。
+  // 2026-12-12 实测：香港04 比新加坡快 3–4 倍（GitHub 0.8s vs 2.4s）
+  const hkKeyword = "香港04丨AI流媒体";
+  const hkFallback = "香港";
+  const prefGroup = (config["proxy-groups"] || []).find(
+    (g) => g.name === defaultGroup
+  );
+  if (prefGroup && Array.isArray(prefGroup.proxies)) {
+    const isNode = (n) => typeof n === "string" && !/^(剩余流量|距离下次|套餐到期|建议|放丢失)/.test(n);
+    let idx = prefGroup.proxies.findIndex((n) => isNode(n) && n.includes(hkKeyword));
+    if (idx < 0) idx = prefGroup.proxies.findIndex((n) => isNode(n) && n.includes(hkFallback));
+    if (idx > 0) {
+      const [node] = prefGroup.proxies.splice(idx, 1);
+      prefGroup.proxies.unshift(node);
+    }
+  }
+
   const claudeDomains = [
     "anthropic.com",
     "claude.ai",
@@ -149,9 +168,10 @@ function main(config, profileName) {
     "PROCESS-NAME,Claude Helper (Plugin),Monash-AU",
     ...claudeDomains.map((d) => `DOMAIN-SUFFIX,${d},Monash-AU`),
 
-    // 5. 其余 AI 服务（OpenAI / Gemini / Perplexity / Grok 等）不写死节点，
-    //    交给 profile 自带的 🤖 AI 服务 / 🌐 Google 服务 组，统一走新加坡保速度。
-    ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},${defaultGroup}`),
+    // 5. AI 服务全部走 Monash-AU（澳洲出口）
+    //    2026-12-12 决策：除 Google 系以外，所有 AI 域名统一从澳洲出，不接受回落。
+    //    代价：GP 断开时全部 AI 不可用（Claude / ChatGPT / Perplexity 一起挂）。
+    ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},Monash-AU`),
 
     // 6. Monash 校内域名 → 机场组（新加坡，实测比直连快）
     //    2026-12-12 实测（同一时刻对比）：
