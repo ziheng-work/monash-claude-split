@@ -91,6 +91,48 @@
 
 ---
 
+## 3.5 Clash Verge 应用层设置（必查）
+
+规则层（Script.js / Merge.yaml）之外，Verge 自己还有一组开关，换设备时最容易漏。本项目要求如下：
+
+| 设置项 | 位置 | 要求值 | 为什么 |
+| --- | --- | --- | --- |
+| 虚拟网卡（TUN） | 首页 → 虚拟网卡模式 | **开** | 否则 GP 抢走默认路由后，Clash 接不到流量 |
+| 代理模式 | 首页 → 代理模式 | **规则** | 全局模式会让 644 条规则全部失效 |
+| 开机自启 | 设置 → 常规 | **开** | 桥是 launchd 常驻，Verge 也得跟着起 |
+| 系统代理 | 首页 → 系统代理 | 开或关都可 | 开了是冗余（TUN 已接管），但要求直连 IP 段的排除列表存在 |
+| 混合端口 | 设置 → 端口 | `7897` | 本文所有验证命令都按这个端口写 |
+| 允许局域网 | 设置 → 端口 | 关 | 安全考虑 |
+
+**两个隐藏的持久化陷阱**（都踩过）：
+
+1. **代理模式存在 `config.yaml` 的 `mode:` 字段**。如果曾经切过全局，只改运行时不够，必须改文件，否则下次启动又是全局。
+2. **分组选中项存在 `profiles.yaml` 的 `selected:` 列表里**，不是存在当前 profile 的配置中。改完 Script.js 让香港节点排第一，**重启仍会被 `selected` 覆盖回旧节点**——必须同时改这个文件：
+
+```yaml
+# profiles.yaml
+selected:
+  - name: 宝可梦
+    now: 🇭🇰【亚洲】香港04丨AI流媒体【3x】   # ← 改这里
+  - name: 🤖 AI 服务
+    now: Monash-AU
+  - name: 🌐 Google 服务
+    now: 宝可梦
+```
+
+改完重启 Verge 验证：
+
+```bash
+curl -s --unix-socket $S http://localhost/proxies | python3 -c "
+import json,sys
+d=json.load(sys.stdin)['proxies']
+print({k:d[k]['now'] for k in ('宝可梦','🤖 AI 服务','🌐 Google 服务') if k in d})"
+```
+
+**另外**：Verge 的「启动脚本」当前指向 `~/.workbuddy/bin/nhedu-bridge-start`，那是**另一个用途**（WorkBuddy 自定义模型的密钥桥），与本项目无关，别删。
+
+---
+
 ## 4. 新设备复现步骤
 
 ### 4.1 装 Clash Verge 并导入订阅
@@ -852,6 +894,8 @@ _文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalPro
 | 18:45 | 机场默认组从新加坡改为**香港04** | 规则模式实测：GitHub 0.52s vs 新加坡 2.38s，快 4 倍 |
 | 18:50 | AI 全部（含 ChatGPT/Perplexity/Grok）改为硬绑澳洲 | 按用户要求统一 AI 出口；代价是 GP 一断全部 AI 不可用 |
 | 19:00 | 修正 6.13：全局模式会污染所有测速数据 | 曾在全局模式下误判"香港节点落地新加坡"，实际是请求没走选定节点 |
+| 19:03 | VPN 客户端自身流量（gp.monash.edu / okta.com / PanGPS）从机场组改为直连 | 让学校看到"中国 IP 登录"，避免"从香港登录"的不一致信号与额外 RTT |
+| 19:05 | 分组选中项写入 profiles.yaml 的 selected | 只改 config 不够，Verge 重启会用 selected 覆盖，导致香港节点被换回新加坡 |
 
 > 每次改完都跑同一套验收，四个数字（Claude / 其他 AI / 境外 / 国内）稳定在 `4.5s / 1–3s / 2.5s / 60ms` 才算通过。
 

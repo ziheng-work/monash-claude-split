@@ -143,11 +143,17 @@ function main(config, profileName) {
     // 1. 本地回环直连 & 防 VPN 路由环路
     "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
-    `PROCESS-NAME,openconnect,${defaultGroup}`,
-    `PROCESS-NAME,ocproxy,${defaultGroup}`,
-    `DOMAIN-SUFFIX,gp.monash.edu,${defaultGroup}`,
-    `DOMAIN-SUFFIX,okta.com,${defaultGroup}`,
-    `DOMAIN-SUFFIX,monash.edu.my,${defaultGroup}`,
+    // VPN 客户端自身的流量必须直连物理网卡（2026-12-13 改）
+    // 原因：这些域名若走机场节点，Monash 会看到「一个中国学生从香港登录」，
+    //       既增加 GP 掉线概率（多一跳 RTT），也是账号风控的不一致信号。
+    // 实测直连均可达：vpn.gp.monash.edu 302/2.0s，monash.okta.com 302/1.1s
+    `PROCESS-NAME,PanGPS,DIRECT`,
+    `PROCESS-NAME,GlobalProtect,DIRECT`,
+    `PROCESS-NAME,openconnect,DIRECT`,
+    `PROCESS-NAME,ocproxy,DIRECT`,
+    "DOMAIN-SUFFIX,gp.monash.edu,DIRECT",
+    "DOMAIN-SUFFIX,okta.com,DIRECT",
+    "DOMAIN-SUFFIX,monash.edu.my,DIRECT",
 
     // 2. 拦截目标域名 UDP/443 (QUIC)，强制走 TCP 防止绕过 SOCKS5
     ...claudeDomains.map(
