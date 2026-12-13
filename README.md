@@ -16,12 +16,37 @@
 | 流量 | 出口 | 实测 | 备注 |
 | --- | --- | --- | --- |
 | Claude / Anthropic 全系 | 学校澳洲 `118.138.187.x` | **中位 2.45 s**（1.58–5.65） | 硬绑，GP 断开即失败，不回落 |
+| Claude 遥测（statsig / sentry / amplitude） | 学校澳洲 | 8 s 级（KB 流量） | 从 app.asar 扫出，为「所有相关一律澳洲」一并绑定 |
 | ChatGPT 接口（chatgpt.com / api.openai.com） | 学校澳洲 | **中位 5.97 s**（4.71–7.95） | 区域敏感，必须澳洲 |
 | ChatGPT 静态资源（oaistatic / oaiusercontent） | 机场香港 `82.152.164.x` | **0.23–0.27 s** | 与区域无关，拆分提速 |
 | 其他 AI（Perplexity / Grok / Cursor 等） | 学校澳洲 | 5–10 s | 香港不可用 |
 | Gemini / Google 系 | 机场香港 | 0.4–0.9 s | 可用且快 |
 | 其他境外 | 机场香港 | 0.4–0.8 s | |
 | 中国大陆 | 物理网卡直连 | 60–70 ms | |
+
+### Claude 相关域名的完整判定
+
+从 `Claude.app/Contents/Resources/app.asar` 扫出运行时会连的域名，逐条按当前配置判定：
+
+```
+澳洲（17 个）
+  api.anthropic.com          claude.ai               claude.com
+  claudeusercontent.com      claudemcpcontent.com    anthropic.ai
+  assets.claude.ai           downloads.claude.ai     code.claude.com
+  platform.claude.com        console.anthropic.com   mcp-proxy.anthropic.com
+  fonts.frame.claudeusercontent.com
+  statsig.com                sentry.io               amplitude.com
+  o1158394.ingest.us.sentry.io
+
+仍走香港（2 个，与账号风控无关）
+  claude.fedstart.com   ← FedRAMP 合规介绍页
+  cdn.jsdelivr.net      ← 通用 JS CDN
+```
+
+判定用的是 `scripts/match-rules.py` 的思路：把生效配置里的 `DOMAIN-SUFFIX / DOMAIN / KEYWORD / MATCH`
+按顺序做首次匹配，与 Clash 实际行为一致。
+
+**结论：凡是会携带 Claude 会话或客户端指纹的域名，全部走澳洲。**
 
 ### 三条硬结论（都已实测，不必再试）
 
@@ -1195,6 +1220,7 @@ _文档基于 macOS 26 / Apple Silicon、Clash Verge Rev（mihomo）、GlobalPro
 | 20:05 | `verify.sh` 修复 `head()` 函数覆盖系统 `head` 的 bug | 导致管道取不到隧道 IP，误报「无 10.44.x 地址」 |
 | 20:28 | ChatGPT 静态资源（oaistatic / oaiusercontent）改走香港 | 网页 11–15s → 4–8s，成功率 3/4 → 4/4；Claude 按用户要求不拆 |
 | 20:34 | 新增离线规则测试 `scripts/test-script-rules.js` | 当场抓出模板字符串写成双引号、`${defaultGroup}` 未插值的 bug |
+| 20:44 | Claude 遥测域名（statsig / sentry / amplitude）绑澳洲 | 要求「所有相关一律澳洲」，扫 asar 找出这三类非自有域名 |
 
 > 每次改完都跑同一套验收，四个数字（Claude / 其他 AI / 境外 / 国内）稳定在 `4.5s / 1–3s / 2.5s / 60ms` 才算通过。
 

@@ -221,6 +221,23 @@ function main(config, profileName) {
     // 5. AI 服务全部走 Monash-AU（澳洲出口）
     //    2026-12-12 决策：除 Google 系以外，所有 AI 域名统一从澳洲出，不接受回落。
     //    代价：GP 断开时全部 AI 不可用（Claude / ChatGPT / Perplexity 一起挂）。
+    // ── Claude 桌面端的遥测/特性开关域名（2026-12-13）──
+    // 从 app.asar 里扫出来的：statsig.com（特性开关）、sentry.io（崩溃上报）、
+    // amplitude.com（埋点）。它们不是 Claude 自有域名，但会带客户端 IP。
+    // 用户要求「Claude 所有相关一律澳洲」，故一并硬绑，避免任何 IP 混用。
+    // 流量极小（KB 级），不影响隧道带宽；jsdelivr 等通用 CDN 不在此列，仍走香港。
+    "DOMAIN-SUFFIX,statsig.com,Monash-AU",
+    "DOMAIN-SUFFIX,sentry.io,Monash-AU",
+    "DOMAIN-SUFFIX,amplitude.com,Monash-AU",
+
+    // ── ChatGPT 静态资源拆分（2026-12-13）──
+    // 网页版要加载几十个静态资源，在 0.07MB/s 的隧道上极易单个卡死
+    // （实测 chatgpt.com 4 次里 1 次 35s 超时，而 api.openai.com 4/4 全过）。
+    // 静态 CDN 与区域无关，改走香港（0.5s）；接口域名仍留在澳洲保证区域一致。
+    // 必须放在 otherAIDomains 之前：先命中先生效。
+    // 注意：Claude 不做此拆分——用户要求保持全链路澳洲，避免任何 IP 混用风险。
+    `DOMAIN-SUFFIX,oaistatic.com,${defaultGroup}`,
+    `DOMAIN-SUFFIX,oaiusercontent.com,${defaultGroup}`,
     ...otherAIDomains.map((d) => `DOMAIN-SUFFIX,${d},Monash-AU`),
 
     // 6. Monash 校内域名 → 机场组（新加坡，实测比直连快）
