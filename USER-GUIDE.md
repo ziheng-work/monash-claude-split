@@ -91,6 +91,8 @@ bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/verify.sh
 | 国内网站变慢 | 是否误切了全局模式 |
 | Claude 完全连不上但 GP 显示已连接 | 桥是否在跑：`lsof -nP -iTCP:1080 -sTCP:LISTEN` |
 | 出口不是香港/澳洲 | 是否手动点过节点 |
+| **GP 永远停在「正在检索门户配置…」，点连接没反应** | **PanGPS 僵尸态。桥里的自愈线程会自动处理**；<br>想立刻恢复：`pkill -9 -f GlobalProtect.app/Contents/Resources/PanGPS`（3 秒内自动重连，不需要密码） |
+| **认证成功了但隧道不建立** | 是否装了 `GP Connect.app`，它会抢 `globalprotectcallback:` 回调。<br>看 Safari 弹窗写的是 "GlobalProtect"（正常）还是 "GP Connect Login"（被抢）。<br>修复见 README「根因二」 |
 
 ---
 
@@ -117,38 +119,48 @@ Gemini / Google 系             → 香港（0.4–0.9s）
 
 ---
 
-## 可选：启用第二条 Monash 线路（香港）
+## 可选：启用第二条 Monash 线路（想退掉机场）
 
-现在**没启用**。启用后非 AI 境外流量改走学校香港出口，不消耗机场流量。
+现在**没启用**。启用后非 AI 境外流量改走学校线路，不消耗机场流量。
 
 ### 为什么需要第三方客户端
 
 中国校区门户用 **Okta SAML** 认证，openconnect 拿不到断言；官方 GP 客户端虽然能连，但一次只能连一个门户。所以第二条隧道用 [GP Connect](https://github.com/yuezk/GlobalProtect-openconnect)（已安装、苹果公证、sha256 已核对）。
 
-### 操作顺序（顺序错了会来回折腾）
+### 一条命令搞定（2026-12-14 版）
 
 ```bash
-# 1) 双击桌面「连接Monash香港门户.command」
-#    输 Mac 密码 → 浏览器打开 Okta → 登录（含验证码）→ 显示已连接
-
-# 2) 检查：出口是不是香港、比机场快不快
-bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/monash-hk-check.sh
-
-# 3) 快过机场才继续：重启 Clash 让 Monash-HK 节点生效
-pkill -f "Clash Verge.app/Contents/MacOS/clash-verge"; sleep 4; open -a "Clash Verge"
-
-# 4) GP 若断开，重连一次澳洲门户
+bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/connect-monash-hk.sh
 ```
 
-桥2（1081）的守护进程已装好，检测到隧道后 3 秒内自动启动，无需手动干预。
+它会：
 
-### 判断标准
+1. 起本地认证端点，**用 Safari 打开**（不要用内嵌窗口——`gpauth` 在 macOS 14.6 上必崩）
+2. 你输入**一次学校密码 + MFA**（这一步无法自动化，见下）
+3. 建隧道 → 自动拉起 1081 桥
+4. **实测出口 IP 归属 + 能否访问 Google/GitHub**
+5. 直接告诉你「能不能退机场」
 
-**只在这两种情况下保留**：
-- 学校香港线路实测快过机场（机场 0.4–0.8 秒）——很难
-- 机场流量经常跑满，需要分流
+### 为什么密码这一步省不掉
 
-否则第 2 步测完就该停手，别做第 3 步。
+中国门户的 Okta 应用是 `panw_globalprotect`，登录策略**强制「密码 + MFA」**。
+澳洲门户用的 `monashuni_byodglobalprotectvpn_1` 才是「session 有效时直接推 MFA」。
+实测：即使 Safari 里 Okta 会话完全有效，访问 `panw_globalprotect` 也会被要求密码。
+
+### ⚠️ 退机场前必须先看实测结果
+
+中国门户 `region = CN`，服务器 IP `120.76.194.101` 在**中国大陆（阿里云）**。
+它的网关出口**很可能在中国大陆而不是香港**。如果出口在国内：
+
+- Google / GitHub 等被墙站点**访问不了**
+- 机场香港节点**不能退**
+
+**判定标准**：
+
+- `country=HK` **且** Google/GitHub 均 200 → 可以退机场
+- `country=CN` **或** Google 不通 → 机场必须保留
+
+在脚本打印出明确结论之前，**不要退机场**。
 
 ### 卸载
 
@@ -157,6 +169,8 @@ bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/uninstall-gpconnect.sh
 ```
 
 会删除 app 和 `hk-cookie.json`（Okta 会话令牌，敏感），不碰官方 GP 和 Clash。
+**注意**：如果只想让官方 GP 正常收认证回调而不卸载软件，用 README「根因二」里的
+`lsregister -u` 注销方案。
 
 ---
 
