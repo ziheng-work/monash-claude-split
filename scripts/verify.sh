@@ -116,6 +116,20 @@ link_check() {
     esac
   fi
 
+  # 第二条线路（可选）：启用时检查出口国家，未启用则标注
+  if lsof -nP -iTCP:1081 -sTCP:LISTEN >/dev/null 2>&1; then
+    local hk
+    hk=$(curl -s --max-time 20 --socks5-hostname 127.0.0.1:1081 \
+         "http://ip-api.com/json/?fields=country,city" 2>/dev/null)
+    case "$hk" in
+      *Hong\ Kong*) ok "第二线路出口: 香港 $hk" ;;
+      "") bad "第二线路 1081 在监听但取不到出口" ;;
+      *) warn "第二线路出口异常: $hk" ;;
+    esac
+  else
+    warn "第二线路未启用（1081 未监听），境外走机场"
+  fi
+
   local e
   e=$(egress)
   case "$e" in

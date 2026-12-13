@@ -109,19 +109,42 @@ Gemini / Google 系             → 香港（0.4–0.9s）
 
 现在**没启用**。启用后非 AI 境外流量改走学校香港出口，不消耗机场流量。
 
-```bash
-# 1) 连第二条隧道（需要输密码，双击桌面的 .command 也行）
-sudo openconnect --protocol=gp \
-  --script="$HOME/Library/Application Support/GPSocks/vpnc-min.sh" \
-  --no-dtls vpn.monashuniversity.cn
+### 为什么需要第三方客户端
 
-# 2) 保持窗口不关，另开终端检查
+中国校区门户用 **Okta SAML** 认证，openconnect 拿不到断言；官方 GP 客户端虽然能连，但一次只能连一个门户。所以第二条隧道用 [GP Connect](https://github.com/yuezk/GlobalProtect-openconnect)（已安装、苹果公证、sha256 已核对）。
+
+### 操作顺序（顺序错了会来回折腾）
+
+```bash
+# 1) 双击桌面「连接Monash香港门户.command」
+#    输 Mac 密码 → 浏览器打开 Okta → 登录（含验证码）→ 显示已连接
+
+# 2) 检查：出口是不是香港、比机场快不快
 bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/monash-hk-check.sh
+
+# 3) 快过机场才继续：重启 Clash 让 Monash-HK 节点生效
+pkill -f "Clash Verge.app/Contents/MacOS/clash-verge"; sleep 4; open -a "Clash Verge"
+
+# 4) GP 若断开，重连一次澳洲门户
 ```
 
-桥2（1081）的守护进程已经装好，检测到隧道会自动启动。
+桥2（1081）的守护进程已装好，检测到隧道后 3 秒内自动启动，无需手动干预。
 
-**但要先判断值不值**：机场香港实测 0.4–1.1 秒，学校香港线路未必更快。跑上面第 2 步里的出口速度测试，快过机场才值得保留。
+### 判断标准
+
+**只在这两种情况下保留**：
+- 学校香港线路实测快过机场（机场 0.4–0.8 秒）——很难
+- 机场流量经常跑满，需要分流
+
+否则第 2 步测完就该停手，别做第 3 步。
+
+### 卸载
+
+```bash
+bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/uninstall-gpconnect.sh
+```
+
+会删除 app 和 `hk-cookie.json`（Okta 会话令牌，敏感），不碰官方 GP 和 Clash。
 
 ---
 
