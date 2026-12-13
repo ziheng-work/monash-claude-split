@@ -156,6 +156,78 @@ def current_ip():
     TUN_CACHE["ts"] = now
     return ip
 
+
+# ─────────────────────────────────────────────────────────────────────
+# PanGPS 僵尸态自愈（2026-12-14 实测加入）
+#
+# GP 6.3.3 在重新认证 / 切门户 / 内部重连时会走
+#   psv stop → StopThreads → StopServer() → m_panListener 置 NULL
+# 正常会紧接着重建 listener，但某些时序下重建失败：
+#   Error(179): m_panListener is NULL after startup wait, cannot proceed
+# 之后 PanGPS 进程还活着，服务却停了：界面永远停在「正在检索门户配置…」，
+# 不再发 saml-pre-login，也不会建隧道 —— 表现为「GP 连不上学校」。
+#
+# PanGPS 由 launchd 托管（KeepAlive = {SuccessfulExit: false}），
+# 所以只要进程非正常退出，launchd 会自动拉起一个干净的 PanGPS。
+#
+# 安全线（缺一不可）：
+#   1. 日志里「cannot proceed」出现在最后一次「Portal Login starts」之后
+#   2. 当前没有任何 10.44.x 隧道地址 —— 隧道还活着就绝不碰
+#   3. 10 分钟冷却，避免抖动
+# ─────────────────────────────────────────────────────────────────────
+PANGPS_LOG = "/Library/Logs/PaloAltoNetworks/GlobalProtect/PanGPS.log"
+WD_STATE = {"last_kill": 0.0}
+
+
+def _read_log_lines():
+    try:
+        with open(PANGPS_LOG, "r", errors="replace") as f:
+            return f.readlines()
+    except Exception:
+        return []
+
+
+def pangps_is_zombie():
+    lines = _read_log_lines()
+    if not lines:
+        return False
+    fail_line = login_line = None
+    for i, ln in enumerate(lines, 1):
+        if "m_panListener is NULL after startup wait" in ln:
+            fail_line = i
+        elif "----Portal Login starts----" in ln:
+            login_line = i
+    if fail_line is None:
+        return False
+    if login_line is None:
+        return True
+    return fail_line > login_line
+
+
+def watchdog():
+    while True:
+        try:
+            time.sleep(20)
+            if detect_tunnel_ip():          # 隧道还在 → 什么都不做
+                continue
+            if not pangps_is_zombie():
+                continue
+            if time.time() - WD_STATE["last_kill"] < 600:
+                continue
+            out = subprocess.run(["pgrep", "-f", "GlobalProtect.app/Contents/Resources/PanGPS"],
+                                 capture_output=True, text=True).stdout.split()
+            if not out:
+                continue
+            pid = out[0]
+            WD_STATE["last_kill"] = time.time()
+            print(f"[watchdog] PanGPS 僵尸态且无隧道，重启 PID {pid}", flush=True)
+            subprocess.run(["kill", "-9", pid])
+        except Exception as e:
+            print(f"[watchdog] 异常: {e}", flush=True)
+
+
+threading.Thread(target=watchdog, daemon=True).start()
+
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("127.0.0.1", PORT))

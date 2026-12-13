@@ -54,6 +54,136 @@ bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/verify.sh
 | 不用 AI 的时候 | GP 可以断开，其他网站照常走香港 |
 | GP 显示已连接但 Claude 连不上 | 桥挂了：`launchctl kickstart -k gui/$(id -u)/com.local.gp-socks-bridge` |
 | 香港节点变回新加坡了 | 跑 `verify.sh` 看规则层，然后告诉我 |
+| **GP 一直卡「正在检索门户配置…」** | **PanGPS 僵尸态，桥里的自愈线程会自动处理**（详见下面 2026-12-14 章节）；<br>手动立即恢复：`pkill -9 -f GlobalProtect.app/Contents/Resources/PanGPS` |
+| **认证成功了但隧道不建立** | 检查是否装了 `GP Connect.app`，它会抢 `globalprotectcallback:` 回调（见下面根因二） |
+
+---
+
+## 🔧 2026-12-14 重大修复：GP「卡在正在连接」的真正根因
+
+> **这一节记录一次花了 2 小时才定位的故障。症状是「GlobalProtect 永远停在『正在检索门户配置…』，点连接没反应，重装客户端也没用」。**
+> 如果以后再遇到，直接看这一节，不用重新排查。
+
+### 根因一：PanGPS 守护进程进入「僵尸态」
+
+GP 6.3.3 在**重新认证 / 切换门户 / 内部重连**时，PanGPS 会走一遍：
+
+```
+psv stop → StopThreads → StopServer() → m_panListener 置 NULL
+```
+
+正常情况下它会紧接着重建 listener 继续跑，但某些时序下**重建失败**：
+
+```
+23:51:45:032 Info ( 549): StopServer() deleting m_panListener=0x115812600
+23:51:45:168 Error( 179): m_panListener is NULL after startup wait, cannot proceed
+23:51:45:168 Info ( 680): Start main thread run loop.
+```
+
+之后 **PanGPS 进程还活着，服务却停了**：
+
+- 界面永远停在「正在连接… / 正在检索门户配置…」
+- 不再发出 `saml-pre-login`，也就不会拉起浏览器认证
+- 不会建立隧道，Claude 立刻不可用
+- **重装客户端、重置设置都无效**，因为进程本身没崩
+
+**为什么查不到**：UI 进程的日志在 `~/Library/Logs/.../PanGPA.log`，但真正反映连接状态的是
+**守护进程日志** `/Library/Logs/PaloAltoNetworks/GlobalProtect/PanGPS.log`。
+只看前者会以为「一切正常，只是没连上」。
+
+**修复**：`kill -9 <PanGPS PID>`。PanGPS 由 launchd 托管
+（`KeepAlive = { SuccessfulExit = false }`），非正常退出后 launchd 会在 3 秒内拉起一个**干净的** PanGPS。
+实测 kill 后新进程立刻重新发起门户登录并建好隧道。**kill root 进程不需要管理员密码。**
+
+**已自动化**：自愈逻辑已内置进 `scripts/gp_socks.py`（常驻桥进程里的后台线程），
+不需要额外装 LaunchAgent。三条安全线缺一不可：
+
+1. 日志里 `cannot proceed` 出现在最后一次 `----Portal Login starts----` **之后**
+2. 当前**没有任何 10.44.x 隧道地址** —— 隧道还活着就绝不碰 PanGPS
+3. 10 分钟冷却
+
+### 根因二：第三方 GP Connect 抢占了回调协议
+
+为了搭第二条线路装过 `GP Connect.app`（GlobalProtect-openconnect）。它也注册了
+`globalprotectcallback:` 这个 URL scheme，于是 **LaunchServices 把 SAML 认证回调派给了它**，
+官方 GP 永远收不到断言。
+
+表现：Safari 弹出的是「你要允许此网站打开 **"GP Connect Login"** 吗？」，
+而不是「打开 **"GlobalProtect"**」。认证看起来成功了，隧道就是建不起来。
+
+**修复**（不卸载软件，随时可恢复）：
+
+```bash
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$LSREG" -u "/Applications/GP Connect.app"
+"$LSREG" -u "/Applications/GP Connect.app/Contents/Helpers/GP Connect Login.app"
+```
+
+### 根因三：条款确认框（一次性）
+
+首次连接会弹「Monash University - GlobalProtect VPN 可接受使用条款」，必须点「我同意」，
+否则认证完成后也不会建隧道。点过一次后不再出现。
+
+### 现在的验证结果（2026-12-14 00:20）
+
+| 项目 | 结果 |
+| --- | --- |
+| 澳洲隧道 | `utun6 = 10.44.128.30`，网关 `od-student.gp.monash.edu` |
+| 桥 1080 出口 | `118.138.187.254` |
+| 归属 | Melbourne, Victoria, AU · **AS56132 Monash University** |
+| `api.anthropic.com` 经 Clash | `118.138.187.254` ✅ 澳洲 |
+| `claude.ai` 经 Clash | `118.138.187.254` ✅ 澳洲 |
+| 规则层 Claude 相关域名 | 19 个全部命中 `Monash-AU` |
+
+> ⚠️ 早期我曾把 `118.138.187.254` 误判成「中国电信 IP」。**它是墨尔本的 Monash 出口**，
+> `ipinfo.io` 显示 `AS56132 Monash University, Melbourne AU`。判断出口一定要查归属，不要凭 IP 段猜。
+
+---
+
+## 🌏 第二条线路（想退掉机场）—— 现状与唯一卡点
+
+**目标**：除 Claude 以外的境外流量改走学校线路，从而退掉自费机场。
+
+**为什么必须第二条隧道**：官方 GP 单实例只能连一个门户，而 Claude 必须钉死澳洲门户。
+所以第二条隧道只能由第二个客户端（`gpclient`）建立。
+
+**已打通的环节**：
+
+- `gpclient 3.4.0` 支持 `--browser manual` + `--browser-listen`，
+  会在本地起一次性 HTTP 认证端点，Safari 打开即完成认证，**完全绕开会崩的 gpauth**
+- `gpauth` 在 macOS 14.6 上必定 `SIGABRT`（Rust panic，
+  `~/Library/Logs/DiagnosticReports/gpauth-*.ips`），所以内嵌 webview 路线是死路
+- Clash 侧的 `Monash-HK`（`127.0.0.1:1081`）+「境外出口」fallback 结构早已就位，
+  隧道通了会自动切换，断了自动回落机场
+
+**唯一卡点：需要输入一次学校密码。**
+
+中国门户的 Okta 应用是 `panw_globalprotect`，登录策略**强制「密码 + MFA」**；
+澳洲门户用的 `monashuni_byodglobalprotectvpn_1` 才是「session 有效时直接推 MFA」。
+实测：
+
+- Safari 里 Okta 会话**完全有效**（能直接进「我的应用程序仪表板」）
+- 但无论用 POST binding 还是 Redirect binding（顶级导航）访问 `panw_globalprotect`，
+  Okta 都要求输入密码
+
+所以这一步**无法自动完成**。
+
+**一步完成**：
+
+```bash
+bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/connect-monash-hk.sh
+```
+
+脚本会自动：起认证端点 → 等你在 Safari 输入密码 → 建隧道 → 拉起 1081 桥 →
+**实测出口 IP 归属** → 给出「能不能退机场」的明确结论。
+
+**⚠️ 一个必须先验证的前提**：中国门户 `region = CN`，服务器 IP `120.76.194.101` 是**中国大陆（阿里云）**。
+它的 VPN 网关出口**很可能在中国大陆而不是香港**。如果是：
+
+- 所有外网走中国大陆出口 → **Google / GitHub 等被墙站点访问不了**
+- 机场香港节点**不能退**
+
+脚本会实测并直接告诉你结论。在看到 `country=HK` 且 Google 可访问之前，**不要退机场**。
 
 ---
 
