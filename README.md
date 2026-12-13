@@ -138,52 +138,79 @@ LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchService
 > ⚠️ 早期我曾把 `118.138.187.254` 误判成「中国电信 IP」。**它是墨尔本的 Monash 出口**，
 > `ipinfo.io` 显示 `AS56132 Monash University, Melbourne AU`。判断出口一定要查归属，不要凭 IP 段猜。
 
----
+## 🌏 第二条线路（想退掉机场）—— ❌ 已证伪，机场必须保留
 
-## 🌏 第二条线路（想退掉机场）—— 现状与唯一卡点
+**结论（2026-12-14 00:50 实测）：Monash 没有香港出口。这条路走不通，机场不能退。**
 
-**目标**：除 Claude 以外的境外流量改走学校线路，从而退掉自费机场。
+### 实测证据
 
-**为什么必须第二条隧道**：官方 GP 单实例只能连一个门户，而 Claude 必须钉死澳洲门户。
-所以第二条隧道只能由第二个客户端（`gpclient`）建立。
+用 `gpclient` 完整走通了**门户认证**（Safari + Okta + MFA 全部成功），
+拿到门户配置后，Monash 中国门户返回的网关列表**只有两个**：
 
-**已打通的环节**：
-
-- `gpclient 3.4.0` 支持 `--browser manual` + `--browser-listen`，
-  会在本地起一次性 HTTP 认证端点，Safari 打开即完成认证，**完全绕开会崩的 gpauth**
-- `gpauth` 在 macOS 14.6 上必定 `SIGABRT`（Rust panic，
-  `~/Library/Logs/DiagnosticReports/gpauth-*.ips`），所以内嵌 webview 路线是死路
-- Clash 侧的 `Monash-HK`（`127.0.0.1:1081`）+「境外出口」fallback 结构早已就位，
-  隧道通了会自动切换，断了自动回落机场
-
-**唯一卡点：需要输入一次学校密码。**
-
-中国门户的 Okta 应用是 `panw_globalprotect`，登录策略**强制「密码 + MFA」**；
-澳洲门户用的 `monashuni_byodglobalprotectvpn_1` 才是「session 有效时直接推 MFA」。
-实测：
-
-- Safari 里 Okta 会话**完全有效**（能直接进「我的应用程序仪表板」）
-- 但无论用 POST binding 还是 Redirect binding（顶级导航）访问 `panw_globalprotect`，
-  Okta 都要求输入密码
-
-所以这一步**无法自动完成**。
-
-**一步完成**：
-
-```bash
-bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/connect-monash-hk.sh
+```
+? Which gateway do you want to connect to?
+> Shanghai (vpn2.monashuniversity.cn)
+  Beijing  (vpn3.monashuniversity.cn)
 ```
 
-脚本会自动：起认证端点 → 等你在 Safari 输入密码 → 建隧道 → 拉起 1081 桥 →
-**实测出口 IP 归属** → 给出「能不能退机场」的明确结论。
+两个网关的归属：
 
-**⚠️ 一个必须先验证的前提**：中国门户 `region = CN`，服务器 IP `120.76.194.101` 是**中国大陆（阿里云）**。
-它的 VPN 网关出口**很可能在中国大陆而不是香港**。如果是：
+| 网关 | IP | 归属 |
+| --- | --- | --- |
+| `vpn2.monashuniversity.cn` | 47.101.129.128 | **Shanghai, CN** · AS37963 阿里云 |
+| `vpn3.monashuniversity.cn` | 39.106.28.172 | **Beijing, CN** · AS37963 阿里云 |
 
-- 所有外网走中国大陆出口 → **Google / GitHub 等被墙站点访问不了**
-- 机场香港节点**不能退**
+**全是中国大陆 IP，没有任何香港节点。**
 
-脚本会实测并直接告诉你结论。在看到 `country=HK` 且 Google 可访问之前，**不要退机场**。
+### 这意味着什么
+
+「所有外网走 Monash 香港线路」这个前提**本身不成立**：
+
+- 走这两个网关 = 从中国大陆 IP 出去
+- Google / GitHub / YouTube 等被墙站点**访问不了**
+- 机场香港节点**必须保留**，退了就会失去所有境外访问能力
+
+### 附带发现：GP Connect 在网关登录阶段会崩
+
+即使出口问题不存在，这条线也有技术障碍。门户认证通过后，
+`gpclient 3.4.0` 在 `gateway::login` 阶段必定崩溃：
+
+```
+[gpapi::gateway::login] Gateway login context: host_present=true, ...
+Error: Background VPN exited before the tunnel was established (signal: 11 (SIGSEGV))
+```
+
+崩溃报告：`EXC_BAD_ACCESS / KERN_INVALID_ADDRESS at 0x0`（空指针）。
+加上 `gpauth` 在 macOS 14.6 上必 SIGABRT，**GP Connect 3.4.0 在本机不可用**。
+
+### 唯一真正有效的学校线路
+
+```
+vpn.gp.monash.edu  →  出口 118.138.187.254
+                      Melbourne, Victoria, AU · AS56132 Monash University
+```
+
+这是 **Claude 专线**，已硬绑（见上文），效果良好。
+但它**只给 AI 用**：学校澳洲出口对 Google 的 TLS 是阻断的，
+所以 Gemini / Google 系必须留在香港机场节点。
+
+### 现在的正确分工
+
+| 流量 | 出口 | 说明 |
+| --- | --- | --- |
+| Claude / Anthropic 全系 | 学校澳洲（Monash-AU） | 硬绑，GP 断开即失败 |
+| ChatGPT / OpenAI 等区域敏感 AI | 学校澳洲 | 同上 |
+| Gemini / Google 系 | **机场香港** | Monash 对 Google TLS 阻断 |
+| GitHub / 其他境外 | **机场香港** | 机场必须保留 |
+| 中国大陆 | 直连 | — |
+
+### 已做的清理
+
+- gpclient 进程已全部结束，临时文件已删
+- 已用 `lsregister -u` 把 `globalprotectcallback:` 还给官方 GP
+  （否则澳洲线重新认证时回调会被第三方抢走）
+- `GP Connect.app` **保留未卸载**，需要时可用
+  `scripts/uninstall-gpconnect.sh` 移除
 
 ---
 

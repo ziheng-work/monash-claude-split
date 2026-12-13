@@ -119,58 +119,46 @@ Gemini / Google 系             → 香港（0.4–0.9s）
 
 ---
 
-## 可选：启用第二条 Monash 线路（想退掉机场）
+## ❌ 第二条 Monash 线路（想退机场）—— 已证伪，别再试
 
-现在**没启用**。启用后非 AI 境外流量改走学校线路，不消耗机场流量。
+**2026-12-14 00:50 实测结论：Monash 没有香港出口，机场必须保留。**
 
-### 为什么需要第三方客户端
+完整走通了门户认证（Safari + Okta + MFA 全成功），拿到网关列表后发现
+中国门户**只有上海和北京两个网关，没有香港**：
 
-中国校区门户用 **Okta SAML** 认证，openconnect 拿不到断言；官方 GP 客户端虽然能连，但一次只能连一个门户。所以第二条隧道用 [GP Connect](https://github.com/yuezk/GlobalProtect-openconnect)（已安装、苹果公证、sha256 已核对）。
+| 网关 | IP | 归属 |
+| --- | --- | --- |
+| `vpn2.monashuniversity.cn` | 47.101.129.128 | **Shanghai, CN** · 阿里云 |
+| `vpn3.monashuniversity.cn` | 39.106.28.172 | **Beijing, CN** · 阿里云 |
 
-### 一条命令搞定（2026-12-14 版）
+走这两个网关 = 从中国大陆 IP 出去 → **Google / GitHub / YouTube 全都访问不了**。
 
-```bash
-bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/connect-monash-hk.sh
-```
+**所以机场不能退。** 详见 README「第二条线路」章节。
 
-它会：
+另外 `GP Connect 3.4.0` 在本机也不可用：`gpauth` 必 SIGABRT，
+`gpclient` 在网关登录阶段必 SIGSEGV（空指针崩溃）。
 
-1. 起本地认证端点，**用 Safari 打开**（不要用内嵌窗口——`gpauth` 在 macOS 14.6 上必崩）
-2. 你输入**一次学校密码 + MFA**（这一步无法自动化，见下）
-3. 建隧道 → 自动拉起 1081 桥
-4. **实测出口 IP 归属 + 能否访问 Google/GitHub**
-5. 直接告诉你「能不能退机场」
+### 现在的正确分工
 
-### 为什么密码这一步省不掉
+| 流量 | 出口 |
+| --- | --- |
+| Claude / Anthropic 全系 | **学校澳洲**（硬绑，GP 断开即失败） |
+| ChatGPT / OpenAI 等区域敏感 AI | 学校澳洲 |
+| Gemini / Google 系 | 机场香港（Monash 对 Google TLS 阻断） |
+| GitHub / 其他境外 | 机场香港 |
+| 中国大陆 | 直连 |
 
-中国门户的 Okta 应用是 `panw_globalprotect`，登录策略**强制「密码 + MFA」**。
-澳洲门户用的 `monashuni_byodglobalprotectvpn_1` 才是「session 有效时直接推 MFA」。
-实测：即使 Safari 里 Okta 会话完全有效，访问 `panw_globalprotect` 也会被要求密码。
-
-### ⚠️ 退机场前必须先看实测结果
-
-中国门户 `region = CN`，服务器 IP `120.76.194.101` 在**中国大陆（阿里云）**。
-它的网关出口**很可能在中国大陆而不是香港**。如果出口在国内：
-
-- Google / GitHub 等被墙站点**访问不了**
-- 机场香港节点**不能退**
-
-**判定标准**：
-
-- `country=HK` **且** Google/GitHub 均 200 → 可以退机场
-- `country=CN` **或** Google 不通 → 机场必须保留
-
-在脚本打印出明确结论之前，**不要退机场**。
-
-### 卸载
+### 如果还是想清理第三方客户端
 
 ```bash
 bash ~/WorkBuddy/2026-12-11-03-19-03/gh-repo/scripts/uninstall-gpconnect.sh
 ```
 
 会删除 app 和 `hk-cookie.json`（Okta 会话令牌，敏感），不碰官方 GP 和 Clash。
-**注意**：如果只想让官方 GP 正常收认证回调而不卸载软件，用 README「根因二」里的
-`lsregister -u` 注销方案。
+
+> ⚠️ 如果只卸载不注销回调协议，官方 GP 重新认证时回调会被第三方抢走。
+> 卸载脚本之外，务必确认 `globalprotectcallback:` 的 handler 是官方 GlobalProtect
+> （Safari 弹窗应显示「打开 GlobalProtect」而不是「打开 GP Connect Login」）。
 
 ---
 
