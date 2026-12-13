@@ -1015,10 +1015,36 @@ pkill -f "Clash Verge.app/Contents/MacOS/clash-verge"; sleep 4; open -a "Clash V
 
 重启后 `境外出口` 组的选中应为 `Monash-HK`；若第二条隧道没开，会自动回落 `宝可梦`（机场）。
 
+### 11.4.1 🔴 实测结论：这条路走不通（2026-12-13 20:15）
+
+用 `openconnect --authenticate` 探测中国校区门户，返回的不是用户名密码表单，而是 **Okta SAML 断言**：
+
+```html
+<form method="POST"
+      action="https://monashuni.okta.com/app/panw_globalprotect/exk6gd1i1gJBAHKKA2p7/sso/saml">
+```
+
+也就是说：
+
+```
+openconnect ──→ Monash GP 门户 ──→ 跳转 Okta SSO ──→ SAMLResponse ──→ 回到门户换 cookie
+                    ↑ 第三方客户端到这里就拿不到了
+```
+
+**为什么这基本堵死了自动化**：
+
+1. SAML 流程必须在**浏览器**里完成（需要 Okta 会话、MFA、可能的设备校验）
+2. 完成后还要把 `SAMLResponse` 表单字段手工回填给 openconnect（它提示 "specify destination form field by appending field_name to login URL"）
+3. 每次连接都要重来一遍（GP 配置里 `CanSavePassword = no`，Okta 会话会过期）
+
+**结论**：官方 GP 客户端能连香港门户（它内置 Okta SSO），openconnect 不能；而官方客户端只能连一个门户。所以「澳洲 + 香港同时在线」在实用意义上**做不到**，除非每次手动跑一遍浏览器 SSO + 复制断言。
+
+**⚠️ 更正早先的判断**：门户 `prelogin` 响应里写着 `Enter login credentials`，我据此推断"只要用户名密码"。那是误导——真正的认证是 SAML，`prelogin` 只是第一步探测。
+
 ### 11.5 已知限制
 
 - **AI 不能用香港**：OpenAI / Anthropic 均不向香港提供服务，所以 AI 必须留在澳洲线路；第二条线路只服务非 AI 境外流量。
-- **openconnect 需要每次手动认证**，无法免密（GP 配置里 `CanSavePassword = no`）。
+- **openconnect 需要每次手动认证**，且中国校区门户要求 Okta SAML，第三方客户端拿不到最终断言（见 11.4.1），实际上无法完成连接。
 - **官方 GP 与 openconnect 并存有风险**：若 openconnect 使用标准 vpnc-script（会抢默认路由），大概率踢掉 GP。必须用本项目的 `vpnc-min.sh`。
 - **流量收益有限**：机场香港已实测 0.4–1.1s；学校香港线路的速度需实测确认，未必更快。
 
