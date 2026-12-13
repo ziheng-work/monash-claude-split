@@ -988,6 +988,7 @@ openconnect        ──→ vpn.monashuniversity.cn（香港）──→ utunN 
 | Script.js `境外出口` 组 | 已写入 | `fallback [Monash-HK, 宝可梦]`；第二条隧道不通时自动回落机场 |
 | `scripts/monash-hk-check.sh` | 已就绪 | 五项检查：隧道 / 端口 / 出口国家 / 桥1对照 / Clash 是否加载 |
 | `scripts/connect-monash-hk.sh` | 已就绪 | 用 gpclient 连接香港门户（SSO + cookie 缓存 + 无路由脚本） |
+| `scripts/uninstall-gpconnect.sh` | 已就绪 | 卸载第三方客户端并清除 Okta cookie |
 
 ### 11.3 还差一步：你输入密码
 
@@ -1073,6 +1074,24 @@ sudo "/Applications/GP Connect.app/Contents/Helpers/gpclient" connect \
 
 **仍然需要人**：sudo 密码 + 浏览器里完成 Okta 登录（MFA），无法无人值守。
 但比 openconnect 强——openconnect 是**根本做不到**，gpclient 是**做得到、只是需要点一下**。
+
+**操作顺序**（顺序错了会来回折腾）：
+
+```
+1. 双击桌面「连接Monash香港门户.command」
+   输入 Mac 密码 → 浏览器打开 Okta → 登录 → 显示已连接
+2. bash scripts/monash-hk-check.sh     # 确认出口是香港、速度优于机场
+3. 重启 Clash Verge                    # 加载 Monash-HK 节点
+4. 如果 GP 断开，重连一次澳洲门户
+```
+
+**卸载**（只删自己装的，不碰官方 GP 与 Clash）：
+
+```bash
+bash scripts/uninstall-gpconnect.sh
+```
+
+会顺带删除 `hk-cookie.json`（里面是 Okta 会话令牌，属于敏感数据）。
 
 **⚠️ 更正早先的判断**：门户 `prelogin` 响应里写着 `Enter login credentials`，我据此推断"只要用户名密码"。那是误导——真正的认证是 SAML，`prelogin` 只是第一步探测。
 
