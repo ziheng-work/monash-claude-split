@@ -48,6 +48,13 @@ function main(config, profileName) {
     udp: false,
   });
 
+  // ── TUN 的 MTU 下调到 1280 ──
+  // 本机实际路径 MTU 约 1228（DF 包实测），TUN 默认 1500 会让本地先分片一次，
+  // 多一层无谓开销。1280 是 IPv6 最小 MTU，通用安全值。
+  if (config.tun && typeof config.tun === "object") {
+    config.tun.mtu = 1280;
+  }
+
   const rules = config.rules || [];
   const matchRule = rules.find(
     (r) => typeof r === "string" && r.startsWith("MATCH,")

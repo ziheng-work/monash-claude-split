@@ -11,7 +11,7 @@ ROUNDS=1
 ok()   { printf "    \033[32m✓\033[0m %s\n" "$1"; }
 bad()  { printf "    \033[31m✗\033[0m %s\n" "$1"; }
 warn() { printf "    \033[33m!\033[0m %s\n" "$1"; }
-head() { printf "\n\033[1m%s\033[0m\n" "$1"; }
+hdr() { printf "\n\033[1m%s\033[0m\n" "$1"; }
 
 CFG="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 GEN="$CFG/clash-verge.yaml"
@@ -34,11 +34,11 @@ egress() {
 }
 
 env_check() {
-  head "环境层"
+  hdr "环境层"
   local st ip mode pmode
   st=$(plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist 2>/dev/null \
        | grep 'tunnel-status' | sed 's/.*=> //' | tr -d '"')
-  ip=$(ifconfig 2>/dev/null | grep -oE 'inet 10\.44\.[0-9.]+' | head -1 | awk '{print $2}')
+  ip=$(/sbin/ifconfig 2>/dev/null | grep -oE 'inet 10\.44\.[0-9.]+' | /usr/bin/head -1 | awk '{print $2}')
   case "$st" in
     connected*) ok "GP: $st" ;;
     disconnected*) warn "GP: $st -- AI 全部不可用，属预期" ;;
@@ -57,7 +57,7 @@ env_check() {
 }
 
 rule_check() {
-  head "规则层"
+  hdr "规则层"
   local n_au n_geo n_geo_cn n_geosite hk ai
   n_au=$(grep -c ",Monash-AU$" "$GEN" 2>/dev/null)
   n_geo=$(grep -c ",🌐 Google 服务$" "$GEN" 2>/dev/null)
@@ -66,7 +66,13 @@ rule_check() {
 
   [ "${n_au:-0}" -ge 30 ] && ok "绑定 Monash-AU 的域名: $n_au 条" || bad "绑 Monash-AU 仅 $n_au 条"
   [ "${n_geo:-0}" -ge 4 ] && ok "绑定 Google 组: $n_geo 条" || warn "Google 组规则 $n_geo 条"
-  grep -qE "^\s*-\s*MATCH,宝可梦" "$GEN" && ok "兜底: MATCH,宝可梦（香港）" || bad "兜底不是宝可梦"
+  if grep -qE "^\s*-\s*MATCH,境外出口" "$GEN"; then
+    ok "兜底: MATCH,境外出口（学校香港优先，自动回落机场）"
+  elif grep -qE "^\s*-\s*MATCH,宝可梦" "$GEN"; then
+    ok "兜底: MATCH,宝可梦（香港）"
+  else
+    bad "兜底规则异常"
+  fi
   [ "${n_geo_cn:-0}" -ge 1 ] && ok "GEOIP,CN 存在（国内判定）" || bad "缺 GEOIP,CN"
   [ "${n_geosite:-0}" -eq 0 ] && ok "无 GEOSITE,cn（避免误判境外为国内）" || bad "仍有 GEOSITE,cn，会泄漏真实 IP"
   grep -q "name: DIRECT-EN0" "$GEN" && ok "DIRECT-EN0 直连出口存在" || bad "缺 DIRECT-EN0"
@@ -81,7 +87,7 @@ rule_check() {
 }
 
 link_check() {
-  head "链路层"
+  hdr "链路层"
   printf "    %-12s %s\n" "GitHub"  "$(probe "" "https://github.com")"
   printf "    %-12s %s\n" "Google"  "$(probe "" "https://www.google.com")"
   printf "    %-12s %s\n" "Gemini"  "$(probe "" "https://gemini.google.com")"
@@ -125,7 +131,7 @@ for ((r=1; r<=ROUNDS; r++)); do
   [ "$r" -lt "$ROUNDS" ] && sleep 3
 done
 
-head "判定口径"
+hdr "判定口径"
 echo "    环境层：三项必须全绿（GP 可为 disconnected，但要明确知晓后果）"
 echo "    规则层：AI 域 ≥30 条绑澳洲、兜底宝可梦、无 GEOSITE,cn、有 DIRECT-EN0"
 echo "    链路层：非 AI 项必须 200/302 且 <3s，落地必须 HK"
