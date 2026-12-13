@@ -29,7 +29,7 @@
 从 `Claude.app/Contents/Resources/app.asar` 扫出运行时会连的域名，逐条按当前配置判定：
 
 ```
-澳洲（17 个）
+澳洲（18 个）
   api.anthropic.com          claude.ai               claude.com
   claudeusercontent.com      claudemcpcontent.com    anthropic.ai
   assets.claude.ai           downloads.claude.ai     code.claude.com
@@ -37,10 +37,10 @@
   fonts.frame.claudeusercontent.com
   statsig.com                sentry.io               amplitude.com
   o1158394.ingest.us.sentry.io
+  claude.fedstart.com
 
-仍走香港（2 个，与账号风控无关）
-  claude.fedstart.com   ← FedRAMP 合规介绍页
-  cdn.jsdelivr.net      ← 通用 JS CDN
+仍走香港（1 个）
+  cdn.jsdelivr.net      ← 通用 JS CDN（很多网站共用，与 Claude 无关）
 ```
 
 判定用的是 `scripts/match-rules.py` 的思路：把生效配置里的 `DOMAIN-SUFFIX / DOMAIN / KEYWORD / MATCH`

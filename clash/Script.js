@@ -229,6 +229,8 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,statsig.com,Monash-AU",
     "DOMAIN-SUFFIX,sentry.io,Monash-AU",
     "DOMAIN-SUFFIX,amplitude.com,Monash-AU",
+    // FedRAMP 合规页（claude.fedstart.com）——用户要求纳入澳洲，只绑该子域，不放宽到 fedstart.com
+    "DOMAIN-SUFFIX,claude.fedstart.com,Monash-AU",
 
     // ── ChatGPT 静态资源拆分（2026-12-13）──
     // 网页版要加载几十个静态资源，在 0.07MB/s 的隧道上极易单个卡死
