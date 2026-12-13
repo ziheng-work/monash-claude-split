@@ -987,6 +987,7 @@ openconnect        ──→ vpn.monashuniversity.cn（香港）──→ utunN 
 | Script.js `Monash-HK` 节点 | 已写入 | `socks5 127.0.0.1:1081`，**需重启 Clash 才加载** |
 | Script.js `境外出口` 组 | 已写入 | `fallback [Monash-HK, 宝可梦]`；第二条隧道不通时自动回落机场 |
 | `scripts/monash-hk-check.sh` | 已就绪 | 五项检查：隧道 / 端口 / 出口国家 / 桥1对照 / Clash 是否加载 |
+| `scripts/connect-monash-hk.sh` | 已就绪 | 用 gpclient 连接香港门户（SSO + cookie 缓存 + 无路由脚本） |
 
 ### 11.3 还差一步：你输入密码
 
@@ -1037,7 +1038,41 @@ openconnect ──→ Monash GP 门户 ──→ 跳转 Okta SSO ──→ SAMLR
 2. 完成后还要把 `SAMLResponse` 表单字段手工回填给 openconnect（它提示 "specify destination form field by appending field_name to login URL"）
 3. 每次连接都要重来一遍（GP 配置里 `CanSavePassword = no`，Okta 会话会过期）
 
-**结论**：官方 GP 客户端能连香港门户（它内置 Okta SSO），openconnect 不能；而官方客户端只能连一个门户。所以「澳洲 + 香港同时在线」在实用意义上**做不到**，除非每次手动跑一遍浏览器 SSO + 复制断言。
+**结论（第一轮）**：openconnect 拿不到 SAML 断言，这条工具链走不通。
+
+**第二轮：改用 GP Connect（`gpclient`）——可行**
+
+[GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect)（GP Connect，GPL-3.0，2.4k stars）内置 SSO 流程，能完成 Okta 登录。已在本机安装并验证：
+
+```
+sha256  01f36e49...66ed5ac7   与官方发布一致
+签名    Developer ID: Tangramly, LLC (2V53V62NSV)
+公证    accepted / Notarized Developer ID
+位置    /Applications/GP Connect.app
+CLI     Contents/Helpers/gpclient 3.7.1
+```
+
+关键能力：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-s vpnc-min.sh` | 自定义脚本，**不加路由**，不会抢默认路由、不会踢掉 GP |
+| `--cookie-cache` | Okta 会话缓存，下次连接大概率免登录 |
+| `--background` | 登录后转后台常驻 |
+| `--auto-gateway` | 自动尝试网关 |
+
+用法（`scripts/connect-monash-hk.sh`）：
+
+```bash
+sudo "/Applications/GP Connect.app/Contents/Helpers/gpclient" connect \
+  vpn.monashuniversity.cn \
+  --script "$HOME/Library/Application Support/GPSocks/vpnc-min.sh" \
+  --cookie-cache "$HOME/Library/Application Support/GPSocks/hk-cookie.json" \
+  --background
+```
+
+**仍然需要人**：sudo 密码 + 浏览器里完成 Okta 登录（MFA），无法无人值守。
+但比 openconnect 强——openconnect 是**根本做不到**，gpclient 是**做得到、只是需要点一下**。
 
 **⚠️ 更正早先的判断**：门户 `prelogin` 响应里写着 `Enter login credentials`，我据此推断"只要用户名密码"。那是误导——真正的认证是 SAML，`prelogin` 只是第一步探测。
 
