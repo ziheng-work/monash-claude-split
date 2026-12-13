@@ -1,66 +1,132 @@
 #!/usr/bin/env bash
-# 一键验收：隧道 / 桥 / Clash / 三类流量
-# 用法: bash verify.sh
-# 注意: 所有 curl 显式指定 Clash 端口，避免被 HTTP_PROXY 等环境变量劫持
+# 严格验收：环境层 / 规则层 / 链路层 / 出口层
+# 用法: bash verify.sh [--rounds N]
+# 说明: 所有 curl 显式指定 Clash 端口，避免被 HTTP_PROXY 等环境变量劫持
 
 PORT="${CLASH_PORT:-7897}"
 SOCK="${MIHOMO_SOCK:-/var/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock}"
-ok()   { printf "  \033[32m✓\033[0m %s\n" "$1"; }
-bad()  { printf "  \033[31m✗\033[0m %s\n" "$1"; }
-line() { printf "%s\n" "------------------------------------------------------------"; }
+ROUNDS=1
+[ "$1" = "--rounds" ] && ROUNDS="${2:-3}"
 
-line; echo "1) GlobalProtect 隧道"
-ST=$(plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist 2>/dev/null \
-     | grep -o '"connected[^"]*"' | head -1 | tr -d '"')
-IP=$(ifconfig 2>/dev/null | grep -oE 'inet 10\.44\.[0-9.]+' | head -1 | awk '{print $2}')
-[ -n "$ST" ] && ok "状态: $ST" || bad "未连接（tunnel-status 缺失）"
-[ -n "$IP" ] && ok "隧道地址: $IP" || bad "无 10.44.x 地址"
+ok()   { printf "    \033[32m✓\033[0m %s\n" "$1"; }
+bad()  { printf "    \033[31m✗\033[0m %s\n" "$1"; }
+warn() { printf "    \033[33m!\033[0m %s\n" "$1"; }
+head() { printf "\n\033[1m%s\033[0m\n" "$1"; }
 
-line; echo "2) 桥 127.0.0.1:1080"
-if lsof -nP -iTCP:1080 -sTCP:LISTEN >/dev/null 2>&1; then
-  ok "端口监听中 (PID $(lsof -nP -iTCP:1080 -sTCP:LISTEN -t | head -1))"
-  GEO=$(curl -s --max-time 20 --socks5-hostname 127.0.0.1:1080 \
-        "http://ip-api.com/json/?fields=query,country,city,isp,as" 2>/dev/null)
-  echo "     $GEO"
-  echo "$GEO" | grep -q Australia && ok "出口为澳洲" || bad "出口不是澳洲"
-else
-  bad "端口未监听（桥挂了，见 /tmp/gp-socks-bridge.err）"
-fi
+CFG="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+GEN="$CFG/clash-verge.yaml"
+PERSIST="$CFG/config.yaml"
 
-line; echo "3) Clash 内核"
-if [ -S "$SOCK" ]; then
-  MODE=$(curl -s --max-time 5 --unix-socket "$SOCK" http://localhost/configs \
-         | python3 -c "import json,sys;print(json.load(sys.stdin).get('mode'))" 2>/dev/null)
-  [ "$MODE" = "rule" ] && ok "mode = rule" || bad "mode = $MODE（应为 rule）"
-  curl -s --max-time 5 --unix-socket "$SOCK" http://localhost/proxies 2>/dev/null \
-    | python3 -c "
+clash_get() { curl -s --max-time 6 --unix-socket "$SOCK" "$1" 2>/dev/null; }
+proxy_now() {
+  clash_get http://localhost/proxies | python3 -c "
 import json,sys
 d=json.load(sys.stdin).get('proxies',{})
-for k in ('Monash','🌐 Google 服务','🤖 AI 服务'):
-    if k in d: print(f'     {k}: {d[k].get(\"now\")}')
-" 2>/dev/null
-else
-  bad "控制 socket 不存在: $SOCK"
-fi
-
-line; echo "4) 三类流量（显式走 Clash:${PORT}）"
-probe() {
-  local name=$1 url=$2
-  local r
-  r=$(curl -s -o /dev/null --max-time 30 -x "http://127.0.0.1:$PORT" \
-        -A "Mozilla/5.0" -w "%{http_code} %{time_total}" "$url" 2>/dev/null)
-  printf "     %-10s %s\n" "$name" "$r"
+print(d.get('$1',{}).get('now',''))" 2>/dev/null
 }
-probe "Claude"  "https://api.anthropic.com"
-probe "OpenAI"  "https://chatgpt.com"
-probe "GitHub"  "https://github.com"
-probe "百度"     "https://www.baidu.com"
+probe() {
+  curl -s -o /dev/null --max-time "${3:-25}" -x "http://127.0.0.1:$PORT" -A "Mozilla/5.0" \
+       -w "%{http_code} %{time_total}" "$2" 2>/dev/null
+}
+egress() {
+  curl -s --max-time 15 -x "http://127.0.0.1:$PORT" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
+    | awk -F= '/^ip=/{ip=$2} /^loc=/{loc=$2} END{print loc"/"ip}'
+}
 
-line; echo "5) 国内出口归属"
-curl -s --max-time 15 -x "http://127.0.0.1:$PORT" https://myip.ipip.net 2>/dev/null \
-  | tr -d '\n' | head -c 120; echo
+env_check() {
+  head "环境层"
+  local st ip mode pmode
+  st=$(plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist 2>/dev/null \
+       | grep 'tunnel-status' | sed 's/.*=> //' | tr -d '"')
+  ip=$(ifconfig 2>/dev/null | grep -oE 'inet 10\.44\.[0-9.]+' | head -1 | awk '{print $2}')
+  case "$st" in
+    connected*) ok "GP: $st" ;;
+    disconnected*) warn "GP: $st -- AI 全部不可用，属预期" ;;
+    *) warn "GP 状态未知: $st" ;;
+  esac
+  [ -n "$ip" ] && ok "隧道地址: $ip" || warn "无 10.44.x 地址"
 
-line; echo "判定标准:"
-echo "  Claude 走 Monash-AU（4.5-6.5s，404/403 属正常）"
-echo "  其他 AI / 境外走机场（1-3s）"
-echo "  国内直连（60-80ms，来源为国内运营商）"
+  lsof -nP -iTCP:1080 -sTCP:LISTEN >/dev/null 2>&1 && ok "桥 1080 监听中" || bad "桥 1080 未监听"
+  nc -z 127.0.0.1 "$PORT" 2>/dev/null && ok "Clash 端口 $PORT 可用" || bad "Clash 端口无响应"
+
+  mode=$(clash_get http://localhost/configs | python3 -c "import json,sys;print(json.load(sys.stdin).get('mode',''))" 2>/dev/null)
+  [ "$mode" = "rule" ] && ok "运行模式: rule" || bad "运行模式: $mode，应为 rule"
+
+  pmode=$(grep -m1 "^mode:" "$PERSIST" 2>/dev/null | awk '{print $2}')
+  [ "$pmode" = "rule" ] && ok "持久化模式: rule" || bad "持久化模式: $pmode，重启会变回全局"
+}
+
+rule_check() {
+  head "规则层"
+  local n_au n_geo n_geo_cn n_geosite hk ai
+  n_au=$(grep -c ",Monash-AU$" "$GEN" 2>/dev/null)
+  n_geo=$(grep -c ",🌐 Google 服务$" "$GEN" 2>/dev/null)
+  n_geo_cn=$(grep -c "GEOIP,CN" "$GEN" 2>/dev/null)
+  n_geosite=$(grep -c "GEOSITE,cn" "$GEN" 2>/dev/null)
+
+  [ "${n_au:-0}" -ge 30 ] && ok "绑定 Monash-AU 的域名: $n_au 条" || bad "绑 Monash-AU 仅 $n_au 条"
+  [ "${n_geo:-0}" -ge 4 ] && ok "绑定 Google 组: $n_geo 条" || warn "Google 组规则 $n_geo 条"
+  grep -qE "^\s*-\s*MATCH,宝可梦" "$GEN" && ok "兜底: MATCH,宝可梦（香港）" || bad "兜底不是宝可梦"
+  [ "${n_geo_cn:-0}" -ge 1 ] && ok "GEOIP,CN 存在（国内判定）" || bad "缺 GEOIP,CN"
+  [ "${n_geosite:-0}" -eq 0 ] && ok "无 GEOSITE,cn（避免误判境外为国内）" || bad "仍有 GEOSITE,cn，会泄漏真实 IP"
+  grep -q "name: DIRECT-EN0" "$GEN" && ok "DIRECT-EN0 直连出口存在" || bad "缺 DIRECT-EN0"
+
+  hk=$(proxy_now "宝可梦")
+  case "$hk" in
+    *香港*) ok "机场组选中: $hk" ;;
+    *) bad "机场组选中: ${hk:-未取到}，期望香港" ;;
+  esac
+  ai=$(proxy_now "🤖 AI 服务")
+  [ "$ai" = "Monash-AU" ] && ok "AI 服务组: Monash-AU" || bad "AI 服务组: $ai"
+}
+
+link_check() {
+  head "链路层"
+  printf "    %-12s %s\n" "GitHub"  "$(probe "" "https://github.com")"
+  printf "    %-12s %s\n" "Google"  "$(probe "" "https://www.google.com")"
+  printf "    %-12s %s\n" "Gemini"  "$(probe "" "https://gemini.google.com")"
+  printf "    %-12s %s\n" "Monash"  "$(probe "" "https://my.monash.apps.monash.edu/")"
+  printf "    %-12s %s\n" "百度"    "$(probe "" "https://www.baidu.com" 15)"
+  printf "    %-12s %s\n" "Claude"  "$(probe "" "https://api.anthropic.com")"
+  printf "    %-12s %s\n" "ChatGPT" "$(probe "" "https://chatgpt.com")"
+
+  # AI 行为断言：GP 断开时应快速失败，而不是超时或走别处
+  local gpst ai_res code t
+  gpst=$(plutil -p /Library/Preferences/com.paloaltonetworks.GlobalProtect.settings.plist 2>/dev/null \
+        | grep 'tunnel-status' | sed 's/.*=> //' | tr -d '"')
+  ai_res=$(probe "" "https://api.anthropic.com" 10)
+  code=$(echo "$ai_res" | awk '{print $1}')
+  t=$(echo "$ai_res" | awk '{print $2}')
+  if [ "${gpst%%connected*}" = "dis" ]; then
+    if [ "$code" = "000" ] && awk "BEGIN{exit !($t < 2)}"; then
+      ok "AI 硬绑生效: GP 断开时 ${t}s 快速失败（未回落他处）"
+    else
+      bad "AI 行为异常: $ai_res（期望 000 且 <2s）"
+    fi
+  else
+    case "$code" in
+      2*|4*) ok "AI 经隧道可达: $ai_res" ;;
+      *) bad "AI 不可达: $ai_res" ;;
+    esac
+  fi
+
+  local e
+  e=$(egress)
+  case "$e" in
+    HK/*)  ok "境外落地: $e" ;;
+    "")    bad "落地取不到（链路异常）" ;;
+    *)     bad "境外落地: $e，期望 HK" ;;
+  esac
+}
+
+for ((r=1; r<=ROUNDS; r++)); do
+  printf "\n\033[1m========== 第 %d/%d 轮 ==========\033[0m\n" "$r" "$ROUNDS"
+  env_check; rule_check; link_check
+  [ "$r" -lt "$ROUNDS" ] && sleep 3
+done
+
+head "判定口径"
+echo "    环境层：三项必须全绿（GP 可为 disconnected，但要明确知晓后果）"
+echo "    规则层：AI 域 ≥30 条绑澳洲、兜底宝可梦、无 GEOSITE,cn、有 DIRECT-EN0"
+echo "    链路层：非 AI 项必须 200/302 且 <3s，落地必须 HK"
+echo "            GP 断开时 Claude/ChatGPT 应快速失败（0.0x s），不应超时或走别处"
