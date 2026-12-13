@@ -922,6 +922,69 @@ rm -rf "$HOME/Library/Application Support/GPSocks"
 
 ---
 
+## 11. 双 Monash 线路（已预置，待启用）
+
+目标：出口全部来自 Monash 的两条线路，机场只做兜底，Clash 仅负责分流。
+
+### 11.1 为什么必须用两个客户端
+
+GlobalProtect 官方客户端是**单实例单会话**，同一时刻只能连一个门户。要同时拿到澳洲 + 香港两条隧道，第二条只能由 `openconnect` 另开。
+
+```
+官方 GlobalProtect ──→ vpn.gp.monash.edu（澳洲）──→ utun6 (10.44.x) ──→ 桥1 :1080 ──→ AI
+openconnect        ──→ vpn.monashuniversity.cn（香港）──→ utunN (10.x) ──→ 桥2 :1081 ──→ 其余境外
+国内 ──→ DIRECT-EN0
+```
+
+两个程序各建各的接口，内核按**源地址**选路（桥脚本 `bind(隧道IP)` 正是靠这个），因此不需要路由表配合。
+
+### 11.2 已经预置好的部分
+
+| 组件 | 状态 | 说明 |
+| --- | --- | --- |
+| `scripts/vpnc-min.sh` | 已就绪 | 精简 vpnc-script：只配接口地址，**不加任何路由**，避免抢默认路由踢掉 GP |
+| `scripts/monash-hk-bridge.sh` | 已安装并运行 | 守护脚本：自动寻找「非 10.44 的 10.x 隧道地址」，找到即绑它起 SOCKS5:1081 |
+| LaunchAgent `com.local.monash-hk-bridge` | 已注册 | `KeepAlive` 常驻，隧道没起来时静默等待（不出日志） |
+| Script.js `Monash-HK` 节点 | 已写入 | `socks5 127.0.0.1:1081`，**需重启 Clash 才加载** |
+| Script.js `境外出口` 组 | 已写入 | `fallback [Monash-HK, 宝可梦]`；第二条隧道不通时自动回落机场 |
+| `scripts/monash-hk-check.sh` | 已就绪 | 五项检查：隧道 / 端口 / 出口国家 / 桥1对照 / Clash 是否加载 |
+
+### 11.3 还差一步：你输入密码
+
+`openconnect` 需要本机管理员密码（建 tun）和学校 VPN 账号密码，无法自动化。执行：
+
+```bash
+sudo /opt/homebrew/bin/openconnect --protocol=gp \
+  --script=/tmp/vpnc-min.sh --no-dtls \
+  vpn.monashuniversity.cn
+```
+
+或双击桌面的「连接Monash香港门户.command」。
+
+连上后保持窗口不关，然后：
+
+```bash
+bash scripts/monash-hk-check.sh
+```
+
+### 11.4 最后一步：让 Clash 加载新节点
+
+```bash
+# 重启 Clash Verge（会让 GP 断开，需重连澳洲门户）
+pkill -f "Clash Verge.app/Contents/MacOS/clash-verge"; sleep 4; open -a "Clash Verge"
+```
+
+重启后 `境外出口` 组的选中应为 `Monash-HK`；若第二条隧道没开，会自动回落 `宝可梦`（机场）。
+
+### 11.5 已知限制
+
+- **AI 不能用香港**：OpenAI / Anthropic 均不向香港提供服务，所以 AI 必须留在澳洲线路；第二条线路只服务非 AI 境外流量。
+- **openconnect 需要每次手动认证**，无法免密（GP 配置里 `CanSavePassword = no`）。
+- **官方 GP 与 openconnect 并存有风险**：若 openconnect 使用标准 vpnc-script（会抢默认路由），大概率踢掉 GP。必须用本项目的 `vpnc-min.sh`。
+- **流量收益有限**：机场香港已实测 0.4–1.1s；学校香港线路的速度需实测确认，未必更快。
+
+---
+
 ## 附：文件清单
 
 | 路径 | 作用 |
@@ -930,7 +993,10 @@ rm -rf "$HOME/Library/Application Support/GPSocks"
 | `clash/Merge.yaml` | 覆写：`redir-host`、`geodata-mode`、`sniffer` |
 | `scripts/gp_socks.py` | 隧道导出为 SOCKS5（自动跟随隧道 IP） |
 | `scripts/com.local.gp-socks-bridge.plist` | LaunchAgent：开机自启 + 崩溃重启 |
-| `scripts/verify.sh` | 一键验收 |
+| `scripts/verify.sh` | 一键验收（环境/规则/链路三层，支持 `--rounds N`） |
+| `scripts/monash-hk-bridge.sh` | 第二隧道（香港）桥守护脚本 |
+| `scripts/monash-hk-check.sh` | 第二线路五项检查 |
+| `scripts/vpnc-min.sh` | 精简 vpnc-script（不加路由） |
 
 ---
 

@@ -36,6 +36,18 @@ function main(config, profileName) {
     return { ...p, "interface-name": "en0" };
   });
 
+  // ── 第二条 Monash 线路：中国校区门户（香港出口）──
+  // 由 openconnect 另开一条隧道（官方 GP 只能连一个门户），桥2 监听 1081。
+  // 这里只做「可用则用、不可用自动回落机场」的声明，不负责建隧道。
+  config.proxies = (config.proxies || []).filter((p) => p.name !== "Monash-HK");
+  config.proxies.push({
+    name: "Monash-HK",
+    type: "socks5",
+    server: "127.0.0.1",
+    port: 1081,
+    udp: false,
+  });
+
   const rules = config.rules || [];
   const matchRule = rules.find(
     (r) => typeof r === "string" && r.startsWith("MATCH,")
@@ -53,7 +65,21 @@ function main(config, profileName) {
       defaultGroup === "Monash-AU"
         ? ["Monash-AU"]
         : ["Monash-AU", defaultGroup],
-    url: "http://www.msftconnecttest.com/connecttest.txt",
+    url: "http://www.gstatic.com/generate_204",
+    interval: 30,
+  });
+
+  // ── 境外总出口：优先学校香港线路（Monash-HK），不可用自动回落机场 ──
+  // 探测地址用明文 HTTP 的 gstatic（经隧道 343ms），不要用 msftconnecttest
+  // （经隧道 1848ms，偶尔超时把节点标死，导致 fallback 逻辑瞎掉）。
+  config["proxy-groups"] = (config["proxy-groups"] || []).filter(
+    (g) => g.name !== "境外出口"
+  );
+  config["proxy-groups"].push({
+    name: "境外出口",
+    type: "fallback",
+    proxies: ["Monash-HK", defaultGroup],
+    url: "http://www.gstatic.com/generate_204",
     interval: 30,
   });
 
@@ -204,9 +230,13 @@ function main(config, profileName) {
   const injectedSet = new Set(injectedRules);
   const remainingRules = rules.filter((r) => !injectedSet.has(r));
   config.rules = [...injectedRules, ...remainingRules];
-  // ── 兜底规则保持指向默认组（宝可梦/新加坡）──
-  // 策略：AI 服务走 Monash（上面的注入规则），其余境外一律走默认组新加坡，国内直连。
-  // 这里不做改写，保留 profile 原本的 MATCH 目标。
+  // ── 兜底改走「境外出口」组 ──
+  // 「境外出口」= fallback [Monash-HK（学校香港线路）, 宝可梦（机场）]。
+  // 第二条隧道没开时，Monash-HK 探测失败 → 自动回落机场，行为与之前一致。
+  // 第二条隧道开了 → 非 AI 境外流量全部改走学校香港出口，不消耗机场流量。
+  config.rules = (config.rules || []).map((r) =>
+    typeof r === "string" && r.startsWith("MATCH,") ? "MATCH,境外出口" : r
+  );
 
   // ── 直连出口绑定物理网卡 en0 ──
   // GP 隧道接管默认路由后，标记 DIRECT 的国内流量会被带进隧道；绑 en0 强制走物理网卡。
