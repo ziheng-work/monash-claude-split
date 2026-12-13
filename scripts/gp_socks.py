@@ -78,6 +78,10 @@ def handle(client):
     up = None
     try:
         client.settimeout(20)
+        try:
+            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
         ver, nmethods = recv_exact(client, 2)
         if ver != 5:
             client.close(); return
@@ -94,8 +98,11 @@ def handle(client):
             host = recv_exact(client, n).decode()
             fam = socket.AF_INET
         elif atyp == 4:
-            host = socket.inet_ntop(socket.AF_INET6, recv_exact(client, 16))
-            fam = socket.AF_INET6
+            recv_exact(client, 16)
+            # 隧道只有 IPv4 源地址，IPv6 根本绑不上；直接回「不支持」，
+            # 让客户端立刻用 IPv4 重试，而不是等一次超时。
+            client.sendall(b"\x05\x08\x00\x01" + b"\x00" * 6)
+            return
         else:
             client.close(); return
         port = struct.unpack("!H", recv_exact(client, 2))[0]
@@ -105,6 +112,13 @@ def handle(client):
             client.sendall(b"\x05\x04\x00\x01" + b"\x00" * 6)
             return
         up = socket.socket(fam, socket.SOCK_STREAM)
+        # 关 Nagle：TLS 握手全是小包，攒包会额外引入延迟
+        try:
+            up.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            up.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
+            up.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+        except Exception:
+            pass
         # 关键: 源地址绑定到隧道 IP，强制内核走 utun
         up.bind((tun, 0))
         up.settimeout(25)
